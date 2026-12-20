@@ -20,6 +20,25 @@ scrolls in half-pages, and notes back up to Google Drive over your phone's
 hotspot, or go to and from a computer's browser over Wi-Fi with no account at
 all.
 
+## This fork: Keychron V1 Ultra 8K BLE pairing
+
+This fork includes a prebuilt **Xteink X3** image, [`dist/XType-x3.bin`](dist/XType-x3.bin), with fixes for pairing and typing on the **Keychron V1 Ultra 8K** over its stock Bluetooth LE HID mode.
+
+Differences from upstream XType:
+
+- **Secure Connections passkey pairing:** displays a random 6-digit passkey and accepts it when typed on the keyboard followed by Enter (matching a `DISPLAY_ONLY` host with a `KEYBOARD_ONLY` keyboard).
+- **Just Works fallback:** if an attempt fails before any passkey action (for example, a page-turner remote that does not support MITM), the host retries with `mitm=false` so such remotes still pair.
+- **Robust security handling:** waits for security asynchronously with a bounded timeout instead of blocking indefinitely inside NimBLE; tolerates already-encrypted links and repeated initiation; handles stale bonds (`PINKEY_MISSING`) with NimBLE's delete-and-retry path; reports exact failures as `Pairing failed (<code>)`.
+- **Keychron report decoding:** parses Report Map keyboard array/bitmap layouts, carries modifiers across split NKRO reports, filters synthetic report IDs `0x10`/`0x11`/`0x12`, resolves the peer identity address, and truncates oversized Keychron GATT read answers to the 8-byte keyboard report prefix while preserving XType's 9-byte report cap.
+- **UI diagnostics:** the pairing and keyboard-switch screens show the failure reason when a connection attempt fails.
+- **Existing XType BLE behavior preserved:** report/answer/scan taps, liveness `requestInputReport()`, raw-button edge tracking, and the keyboard repeat guard are unchanged.
+
+The prebuilt image is for **Xteink X3 only** (ESP32-C3, 792×528) and was built with `pio run -e x3`. It was verified pairing and typing with a Keychron V1 Ultra 8K on an X3. SHA-256:
+
+```text
+b8fac8756f11731d3caf2a9f5f165033e8f8a43c4b24628c3cb2c6a4a78ea502
+```
+
 ## Status
 
 Running on an **Xteink X4 v1 (USB-C)** side by side with patched CrossPoint Reader
@@ -89,13 +108,28 @@ on the flasher site for ready-to-flash `.bin` images (`XType-x3.bin`, `XType.bin
 `XType-x4c.bin`, `XType-x4pro.bin`, patched CrossPoint dual-boot partners,
 bootloaders, and partition tables) with per-file instructions and SHA-256 checksums.
 
+### Updating an X3 with this fork's prebuilt `.bin` via the official Web Flasher
+
+You can use the official Web Flasher with this repo's Keychron build as a **local XType firmware** override. The page still supplies the bootloader and partition table (and the official patched CrossPoint image when Dual Boot is selected).
+
+1. Download [`dist/XType-x3.bin` from this repo](https://raw.githubusercontent.com/dpabon/XType/main/dist/XType-x3.bin) and optionally verify its SHA-256 against the value above.
+2. Open **[https://xtype.aboutrussell.com/](https://xtype.aboutrussell.com/)** in desktop Chrome, Edge, Brave, or Opera.
+3. Plug the Xteink X3 in over USB and wake it, then click **Connect via USB**. Before the first flash, expand **More tools** and save a **16 MB flash backup**.
+4. Select **Xteink X3** and choose **Dual Boot: XType + CrossPoint** (recommended) or **XType Only**.
+5. Expand **More tools → Use local firmware .bin files**, then under **Local XType .bin (slot ota_0 / factory)** select the downloaded `XType-x3.bin`.
+6. For Dual Boot, leave **Local CrossPoint .bin** empty to use the official hosted patched CrossPoint image. Only choose a file there if you have your own patched `dist/CrossPoint-XType.bin`.
+7. Click **Flash my X3 with …**. The flasher checks the image, writes the selected layout, and restarts the device. The SD card and existing NVS settings (Bluetooth pairings, Wi-Fi, Google sign-in) are preserved.
+
+Use the app-only `XType-x3.bin` image above; do not upload `.pio/build/x3/firmware.factory.bin` or another combined flash image. This prebuilt file is for Xteink X3 only—do not flash it to an X4 model.
+
 ### From the command line (X3, X4 v1, X4 v2 & X4 Pro)
 
 Build `dist/XType.bin` (X4 v1 (USB-C)), `dist/XType-x3.bin` (X3),
 `dist/XType-x4c.bin` (X4 v2 ("Classic")), or `dist/XType-x4pro.bin` (X4 Pro)
-first (see [Building](#building); binaries are not kept on `main`). Then choose
-one of the following (on X3 you can also update a legacy stock two-slot `ota_1`
-install via `scripts/flash_app.sh --bin dist/XType-x3.bin --start-xtype`):
+first (see [Building](#building); apart from this fork's prebuilt
+`dist/XType-x3.bin`, binaries are not kept on `main`). Then choose one of the
+following (on X3 you can also update a legacy stock two-slot `ota_1` install via
+`scripts/flash_app.sh --bin dist/XType-x3.bin --start-xtype`):
 
 ### Side by side with CrossPoint
 
