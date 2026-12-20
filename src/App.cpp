@@ -2,6 +2,9 @@
 
 #include <Arduino.h>
 #include <BleKeyboardHost.h>
+#include <BoardConfig.h>
+#include <SDCardManager.h>
+#include <esp_mac.h>
 #include <qrcode.h>
 
 #include <algorithm>
@@ -12,6 +15,7 @@
 #include "Keyboard.h"
 #include "Net.h"
 #include "Share.h"
+#include "Version.h"
 #include "xcore/Font.h"
 #include "xcore/FontData.h"
 #include "xcore/KeyLayout.h"
@@ -2214,7 +2218,19 @@ std::string timezoneShortName(const std::string& posix) {
 
 // The X4's settings: a plain list; OK steps the selected setting.
 void App::settingsMenuText() {
-  enum Action { Typeface, Size, Orient, Zone, Layout, Format, MdView, AutoSleep, BacklightTimeout, TypingRefresh };
+  enum Action {
+    Typeface,
+    Size,
+    Orient,
+    Zone,
+    Layout,
+    Format,
+    MdView,
+    AutoSleep,
+    BacklightTimeout,
+    TypingRefresh,
+    About
+  };
   static const int kAutoSleepSteps[] = {2, 5, 10, 15, 0};
   static const int kBacklightTimeoutSteps[] = {1, 2, 3, 0};
   auto formatMinutes = [](int m) -> std::string {
@@ -2254,6 +2270,7 @@ void App::settingsMenuText() {
     // one (a single, longer refresh). The last row, and only on the X4 Pro, so
     // the rows above keep their places.
     if (hw::scanModeAvailable()) row(TypingRefresh, "Typing refresh", hw::scanMode() ? "Two-step" : "One-step");
+    row(About, "About", ">");
     if (selected >= static_cast<int>(actions.size())) selected = static_cast<int>(actions.size()) - 1;
     menu.selected = selected;
 
@@ -2311,9 +2328,69 @@ void App::settingsMenuText() {
         settings_.typingRefresh = hw::scanMode() ? 1 : 0;
         nextMode = hw::Refresh::Fast;
         break;
+      case About:
+        aboutMenu();
+        nextMode = hw::Refresh::Clean;
+        continue;
     }
     storage::saveSettings(settings_);
   }
+}
+
+void App::aboutMenu() {
+  auto formatBytes = [](uint64_t bytes) -> std::string {
+    char buf[24];
+    constexpr uint64_t MIB = 1024ull * 1024ull;
+    constexpr uint64_t GIB = 1024ull * MIB;
+    if (bytes >= GIB) {
+      const uint64_t tenths = (bytes * 10 + GIB / 2) / GIB;
+      snprintf(buf, sizeof(buf), "%u.%u GB", static_cast<unsigned>(tenths / 10),
+               static_cast<unsigned>(tenths % 10));
+    } else {
+      snprintf(buf, sizeof(buf), "%u MB", static_cast<unsigned>((bytes + MIB / 2) / MIB));
+    }
+    return buf;
+  };
+
+  char buf[48];
+  ui::Menu menu;
+  menu.title = "About";
+  menu.add("Device", BoardConfig::ACTIVE.name ? BoardConfig::ACTIVE.name : "?");
+  menu.add("Firmware", std::string("XType ") + version::firmware());
+  menu.add("Build", std::string(version::environment()) + " | " + version::build());
+  snprintf(buf, sizeof(buf), "%s rev %u", ESP.getChipModel(), static_cast<unsigned>(ESP.getChipRevision()));
+  menu.add("Chip", buf);
+  snprintf(buf, sizeof(buf), "%u MB", static_cast<unsigned>(ESP.getFlashChipSize() / (1024u * 1024u)));
+  menu.add("Flash", buf);
+
+  const uint64_t sdTotal = SdMan.sdTotalBytes();
+  menu.add("SD Size", formatBytes(sdTotal));
+  uint64_t sdUsed = 0;
+  if (SdMan.sdUsedBytes(sdUsed)) {
+    menu.add("SD Used", formatBytes(sdUsed));
+    menu.add("SD Free", formatBytes(sdUsed <= sdTotal ? sdTotal - sdUsed : 0));
+  } else {
+    menu.add("SD Used", "Error");
+    menu.add("SD Free", "Error");
+  }
+
+  const char* controller = hw::displayControllerName();
+  menu.add("Display Controller", controller ? controller : "?");
+  snprintf(buf, sizeof(buf), "%ux%u", static_cast<unsigned>(hw::displayWidth()),
+           static_cast<unsigned>(hw::displayHeight()));
+  menu.add("Resolution", buf);
+  menu.add("Touch", hw::hasTouch() ? "Yes" : "No");
+  menu.add("Frontlight", hw::hasFrontlight() ? "Yes" : "No");
+  menu.add("RTC", BoardConfig::hasRtc() ? "Yes" : "No");
+  menu.add("Tilt Sensor (IMU)", BoardConfig::hasImu() ? "Yes" : "No");
+
+  uint8_t mac[6] = {0};
+  esp_read_mac(mac, ESP_MAC_WIFI_STA);
+  snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  menu.add("MAC Address", buf);
+
+  // Read-only information: OK/Close leaves the list; Back also returns.
+  runMenu(menu, "Close");
 }
 
 void App::fontSettingsMenu() {

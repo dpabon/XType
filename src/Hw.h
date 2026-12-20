@@ -13,6 +13,10 @@ bool begin();
 bool sdReady();
 
 xcore::Canvas& canvas();
+// Runtime display identity/geometry reported by the active panel driver.
+const char* displayControllerName();
+uint16_t displayWidth();
+uint16_t displayHeight();
 // The panel-layout framebuffer behind the canvas (for the console's screen dump).
 const uint8_t* frameBuffer();
 void restoreFrameBuffer(const uint8_t* src);
