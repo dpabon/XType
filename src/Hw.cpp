@@ -2187,6 +2187,10 @@ bool sdReady() { return g_sdReady; }
 
 xcore::Canvas& canvas() { return g_canvas; }
 
+const char* displayControllerName() { return g_display.getControllerName(); }
+uint16_t displayWidth() { return g_display.getDisplayWidth(); }
+uint16_t displayHeight() { return g_display.getDisplayHeight(); }
+
 const uint8_t* frameBuffer() { return g_display.getFrameBuffer(); }
 
 void restoreFrameBuffer(const uint8_t* src) {

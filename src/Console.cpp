@@ -10,6 +10,7 @@
 #include "Net.h"
 #include "Keyboard.h"
 #include "Storage.h"
+#include "Version.h"
 #include "xcore/KeyLayout.h"
 #include "xcore/Ui.h"
 
@@ -196,6 +197,9 @@ void run(char* line) {
     cmdConfig(cmd + 7);
   } else if (strcmp(cmd, "info") == 0) {
     cmdInfo();
+  } else if (strcmp(cmd, "version") == 0) {
+    Serial.printf("OK XType %s commit %s built %s (%s)\n", version::firmware(), version::commit(), version::build(),
+                  version::environment());
   } else if (strncmp(cmd, "type ", 5) == 0) {
     cmdType(cmd + 5);
   } else if (strncmp(cmd, "key ", 4) == 0) {
