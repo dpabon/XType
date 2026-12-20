@@ -31,12 +31,13 @@ Differences from upstream XType:
 - **Robust security handling:** waits for security asynchronously with a bounded timeout instead of blocking indefinitely inside NimBLE; tolerates already-encrypted links and repeated initiation; handles stale bonds (`PINKEY_MISSING`) with NimBLE's delete-and-retry path; reports exact failures as `Pairing failed (<code>)`.
 - **Keychron report decoding:** parses Report Map keyboard array/bitmap layouts, carries modifiers across split NKRO reports, filters synthetic report IDs `0x10`/`0x11`/`0x12`, resolves the peer identity address, and truncates oversized Keychron GATT read answers to the 8-byte keyboard report prefix while preserving XType's 9-byte report cap.
 - **UI diagnostics:** the pairing and keyboard-switch screens show the failure reason when a connection attempt fails.
+- **About screen and build stamp:** **Settings → About** shows the device profile, firmware version, build commit/time, chip, flash size, SD card usage, display controller, resolution, touch/frontlight/RTC/IMU presence, and MAC address; `xt version` reports the same firmware/build info over the USB serial console.
 - **Existing XType BLE behavior preserved:** report/answer/scan taps, liveness `requestInputReport()`, raw-button edge tracking, and the keyboard repeat guard are unchanged.
 
 The prebuilt image is for **Xteink X3 only** (ESP32-C3, 792×528) and was built with `pio run -e x3`. It was verified pairing and typing with a Keychron V1 Ultra 8K on an X3. SHA-256:
 
 ```text
-b8fac8756f11731d3caf2a9f5f165033e8f8a43c4b24628c3cb2c6a4a78ea502
+4dfa05bc432098803fa465952a4f1882241de4194d2c16bd513ff25caa536cab
 ```
 
 ## Status
@@ -218,7 +219,7 @@ An earlier, rounded look for the X4 Pro (round buttons with drop shadows, note c
 | New note | Asks for a name (leave it empty for "Untitled N"), then opens the note |
 | *(three notes, with a note icon)* | The most recently opened notes. Under each name: its word count, when it was last saved, and when it was last synced, as `11/28/26 9:02 PM` (or "not synced"). The text takes a further line when it does not fit on one |
 | All notes | Lists every note in `/XType/notes` |
-| Settings | Font (Serif or Sans), Font size (XS to XXL), Orientation (defaults to **Landscape**), **Time zone** (23 global zones saved to `/XType/config.json`), **Keyboard layout** (US English, or one of 29 others for keyboards of other countries; see [Keyboard layouts](#keyboard-layouts)) and, on the X4 Pro, **Typing refresh**: **Two-step** (what is typed shows sooner, lighter, then darkens) or **One-step** (a single, longer refresh, as before) |
+| Settings | Font (Serif or Sans), Font size (XS to XXL), Orientation (defaults to **Landscape**), **Time zone** (23 global zones saved to `/XType/config.json`), **Keyboard layout** (US English, or one of 29 others for keyboards of other countries; see [Keyboard layouts](#keyboard-layouts)), **Typing refresh** on the X4 Pro (**Two-step** — what is typed shows sooner, lighter, then darkens — or **One-step**, a single, longer refresh, as before), and **About** (read-only device, hardware, SD card and firmware/build information) |
 | Keyboard | The connected keyboard at the top of the list with a checkmark (a line above the list says "Searching..." or that none is paired when none is connected), **Switch to** saved keyboards (each with a two-arrows mark), **Pair a new keyboard** and **Keyboard layout** (the same list as in Settings), each in a rectangle of its own, and **Forget** rows (each with a bin mark) |
 | Wi-Fi | The network in use at the top of the list with a checkmark, **Switch to** saved networks (two-arrows mark), **Find a network** in a rectangle (up to four remembered for syncing), and **Forget** rows (bin mark) |
 | Sync / Save | Rounded Google Drive **Sync now** card (showing `Last synced:` and a 3rd `Wi-Fi:` active network row, with 3× clock handshake retries), and **Disconnect Google Drive** (forgets the sign-in without removing existing Drive files). If no saved network is in range, offers **Wi-Fi settings**, **Try again** or **Cancel**. Two more cards of the same kind, without Google: **Share by hotspot** (the device's own Wi-Fi network) and **Share over Wi-Fi** (a network it joins), each putting the notes and the card's books in a computer's browser; see [Sharing files over Wi-Fi](#sharing-files-over-wi-fi) |
@@ -766,7 +767,7 @@ them.
 The USB console (`src/Console.h`) accepts `xt` commands for provisioning and
 testing: `xt config <id> <secret>` writes `/XType/config.json`, `xt type` and
 `xt key` inject input, `xt screen` dumps the display contents, `xt sdtest N`
-runs the card self-test, `xt info` reports memory, battery percentage/voltage (mV), and Bluetooth state, `xt tz`
+runs the card self-test, `xt info` reports memory, battery percentage/voltage (mV), and Bluetooth state, `xt version` reports the firmware version, commit, build time and build environment, `xt tz`
 sets the time zone, `xt time` shows the clock, `xt lut N` tries a frame count
 for the quick screen updates, `xt pll N` tries a frame-rate setting for them on
 the X4 Pro, `xt pipe 0|1` switches the X4 Pro's quick updates between single
