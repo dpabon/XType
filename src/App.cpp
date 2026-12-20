@@ -3147,10 +3147,11 @@ void App::bluetoothSwitch(const std::string& addr, const std::string& name) {
         "Switched to " + name + ". It will reconnect automatically whenever it is on and in range.";
     message("Keyboard connected", body.c_str());
   } else if (!cancelled) {
-    const std::string body =
+    std::string body =
         "Could not connect to " + name +
         ".\n\nMake sure it is turned on, press a key on it to wake it up, and make sure it isn't connected to another "
         "device—then try again.";
+    if (why[0]) body += std::string("\n\nReason: ") + why;
     message("Could not switch keyboard", body.c_str());
   }
 }

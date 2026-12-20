@@ -119,9 +119,10 @@ class BleKeyboardHost {
 
   static BleKeyboardHost& getInstance();
 
-  // Init the NimBLE central, security (Just Works bonding), and load the saved
-  // pairing list. Safe to call once. Returns false if BLE init failed or the
-  // capability is compiled out.
+  // Init the NimBLE central, security (Secure Connections bonding, MITM passkey
+  // for keyboards with Just Works fallback), and load the saved pairing list.
+  // Safe to call once. Returns false if BLE init failed or the capability is
+  // compiled out.
   bool begin(const char* hostName = "FreeInk");
 
   // Fully tear down the BLE stack: stop scanning, drop the link, delete the
@@ -202,6 +203,8 @@ class BleKeyboardHost {
   const char* connectedAddr() const { return connAddr_; }
   bool takeConnectFailure(char* out, size_t outLen);
   bool takePairingPasskey(uint32_t& out);
+  // The pairing passkey currently shown on screen, without consuming it.
+  uint32_t activePairingPasskey() const;
 
   // --- Pairings (persisted) --------------------------------------------------
   // The first saved bond. With the radio off it loads the table from flash (begin()
