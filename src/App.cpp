@@ -3647,7 +3647,12 @@ void App::syncMenu() {
     menu.items.back().syncCard = true;
     menu.items.back().cardIcon = useNextcloud ? ui::CardIcon::Nextcloud : ui::CardIcon::Drive;
     actions.push_back(SyncAction::SyncNow);
-    menu.add("Sync settings", useNextcloud ? "Nextcloud" : "Google Drive");
+    const std::string settingsDetail = std::string("Service: ") +
+                                        (useNextcloud ? "Nextcloud Notes" : "Google Drive") +
+                                        "\nChoose service or disconnect";
+    menu.add("Sync settings", {}, false, settingsDetail);
+    menu.items.back().syncCard = true;
+    menu.items.back().cardIcon = useNextcloud ? ui::CardIcon::Nextcloud : ui::CardIcon::Drive;
     actions.push_back(SyncAction::Settings);
     // The notes (and the card's books) in a computer's browser. A card each,
     // like the one above: which Wi-Fi network it is, and who joins it.
