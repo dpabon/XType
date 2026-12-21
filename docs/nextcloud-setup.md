@@ -86,6 +86,33 @@ syncs skip notes whose bytes on the card have not changed. The sync record is
 kept in `/XType/nextcloud.json`; it holds Nextcloud note ids, text checksums and
 times, never the app password.
 
+## Limit access with a dedicated user
+
+A standard Nextcloud app password is an account-wide credential: it can be
+revoked, but it cannot be limited to the Notes app, the Notes folder or the
+`XType` category. To keep the app password away from the rest of your account,
+use a separate Nextcloud user for XType and share only the notes category with
+it.
+
+1. On your main Nextcloud account, create the folder `XType` inside `Notes`
+   (if you already use an `XType` category, that folder is the one).
+2. Share the `XType` folder with a new dedicated user (for example
+   `xtype-notes`) and give that user **edit** permission.
+3. Log in as the dedicated user, accept the share, and move the shared `XType`
+   folder into that user's own `Notes` folder, so its path is `Notes/XType`.
+   The Notes app only shows notes inside the account's own notes folder.
+4. On XType's **Nextcloud** setup tab, enter the server address, the dedicated
+   user's name, an app password created for that user, and category `XType`.
+
+XType then writes into `Notes/XType` through the dedicated account, while your
+main account sees those notes in its own **XType** category. If you use a
+different category name, share and move that folder and enter the same name on
+XType.
+
+Keep the dedicated account otherwise empty: its app password still has full
+access to that account. An administrator can set a small storage quota on it,
+and deleting its app password immediately stops XType from syncing.
+
 ## Forget the password
 
 Open **Sync / Save → Sync settings → Forget Nextcloud password**. This removes
