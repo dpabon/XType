@@ -567,7 +567,9 @@ If Google Drive is also set up, **Sync / Save → Sync settings** chooses which
 service **Sync now** uses and can forget either account.
 
 See [docs/nextcloud-setup.md](docs/nextcloud-setup.md) for creating the app
-password, the exact steps and troubleshooting.
+password, the exact steps and troubleshooting. A standard Nextcloud app password
+still has full access to its own account; to limit what it can reach, see
+[Limit access with a dedicated user](docs/nextcloud-setup.md#limit-access-with-a-dedicated-user).
 
 ### Sharing files over Wi-Fi
 
