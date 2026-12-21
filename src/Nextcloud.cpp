@@ -1381,6 +1381,8 @@ syncapi::Result sync(syncapi::Ui& ui, const char* wifiSsid) {
     if (!conflictMsg.empty()) {
       res.message += "\n\n" + conflictMsg;
       res.title = "Some notes need attention";
+    } else {
+      res.title = "Sync complete";
     }
   }
   return res;
