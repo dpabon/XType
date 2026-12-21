@@ -49,6 +49,13 @@ li.e{font-size:14px}
 #doc blockquote{margin:.4em 0;padding-left:12px;border-left:3px solid #000}
 #doc code{font:.88em ui-monospace,Menlo,Consolas,monospace;border:1px dotted #000;padding:0 3px}
 #doc hr{border:0;border-top:1px solid #000;margin:1em 0}
+#nc{padding:12px 0}
+#nc p{margin:0 0 10px}
+#nc label{display:block;font-weight:600;margin:10px 0 3px}
+#nc input{font:inherit;width:100%;padding:7px 8px;border:1px solid #000;border-radius:0;background:#fff;color:#000}
+#nc .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+#nc .small{font-size:14px}
+#nc .note{border-top:1px solid #000;padding-top:8px;margin-top:14px}
 footer{margin-top:24px;border-top:1px solid #000;padding-top:8px;font-size:13px}
 input[type=file]{display:none}
 @media (max-width:520px){header{flex-wrap:wrap}h1{flex-basis:100%}#list li{flex-wrap:wrap}li .n{flex-basis:100%}li .s{margin-right:auto}li .n+.i{margin-left:auto}}
@@ -56,7 +63,7 @@ input[type=file]{display:none}
 </head>
 <body>
 <main>
-<header><h1>XType</h1><button id="tn">Notes</button><button id="tc">Books and files</button></header>
+<header><h1>XType</h1><button id="tn">Notes</button><button id="tc">Books and files</button><button id="tnc">Nextcloud</button></header>
 <div id="lv">
 <div id="bar">
 <div id="where"></div>
@@ -70,6 +77,21 @@ input[type=file]{display:none}
 <div id="ev" hidden>
 <div id="eb"><button class="i" id="ex" title="Back to the notes" aria-label="Back to the notes"><svg viewBox="0 0 20 20"><path d="M12 4l-6 6 6 6"/></svg></button><span id="en"></span><button id="es">Save</button></div>
 <div id="et"></div>
+</div>
+<div id="nc" hidden>
+<p><strong>Nextcloud Notes</strong> backup. XType uploads to one category in your Nextcloud Notes app, over HTTPS, using an app password.</p>
+<label for="nc-url">Server address</label>
+<input id="nc-url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="cloud.example.com">
+<label for="nc-user">User name</label>
+<input id="nc-user" autocomplete="off" autocapitalize="none" spellcheck="false">
+<label for="nc-pass">App password</label>
+<input id="nc-pass" type="password" autocomplete="new-password" spellcheck="false">
+<p id="nc-pw" class="small" hidden>An app password is saved. Leave this empty to keep it.</p>
+<label for="nc-cat">Category</label>
+<input id="nc-cat" autocomplete="off" spellcheck="false" value="XType" placeholder="XType">
+<div class="row"><button id="nc-save">Save</button><button id="nc-clear" hidden>Forget app password</button></div>
+<p id="nc-state" class="small" role="status"></p>
+<p class="note small">In Nextcloud, enable the Notes app, then create an app password under Settings &rarr; Security &rarr; Devices &amp; sessions. The app password is kept on this device and is never shown again. Saving this form does not contact Nextcloud or upload anything: uploads happen only when you press <strong>Sync now</strong> (or <strong>Save / Sync</strong> in a note) on the device, and Wi-Fi is turned off again when the sync finishes.</p>
 </div>
 <div id="msg" role="status"></div>
 <ul id="list"></ul>
@@ -96,9 +118,17 @@ function ib(t,label,fn){
 function post(u){return fetch(u,{method:'POST'}).then(function(r){return r.text().then(function(t){if(!r.ok)throw new Error(t||('Error '+r.status));return t})})}
 function row(t){var l=$('list');l.textContent='';l.appendChild(el('li','e',t))}
 function show(){
+  var isNc=tab==='nextcloud';
   $('tn').className=tab==='notes'?'on':'';
   $('tc').className=tab==='card'?'on':'';
+  $('tnc').className=isNc?'on':'';
+  $('lv').hidden=isNc;
+  $('list').hidden=isNc;
+  $('nc').hidden=!isNc;
   $('tn').disabled=!!moving;
+  $('tc').disabled=!!moving;
+  $('tnc').disabled=!!moving;
+  if(isNc){say('');ncLoad();return}
   $('mk').hidden=tab!=='card';
   $('up').hidden=!!moving;
   $('mv').hidden=!moving;
@@ -150,6 +180,62 @@ function show(){
   }).catch(function(e){if(asked===dir)row(e.message)})
 }
 function go(d){dir=d;say('');show()}
+// --- Nextcloud Notes setup ---------------------------------------------------
+// Saving this form only stores the details on the device. It never contacts
+// Nextcloud or starts an upload; that happens only from the device's Sync now
+// (or Save / Sync in a note).
+function ncShow(d){
+  d=d||{};
+  $('nc-url').value=d.url||'';
+  $('nc-user').value=d.user||'';
+  $('nc-cat').value=d.category||'XType';
+  $('nc-pass').value='';
+  var has=!!d.hasPassword;
+  $('nc-pass').placeholder=has?'Saved - leave empty to keep':'Enter the app password';
+  $('nc-pw').hidden=!has;
+  var t='Not set up.';
+  if(d.connected){
+    t='Connected as '+d.user+'.';
+    if(d.lastSync){try{t+=' Last sync: '+new Date(d.lastSync*1000).toLocaleString()+'.'}catch(e){}}
+  }else if(has){
+    t='The saved details are incomplete. Check them and save again.';
+  }
+  $('nc-state').textContent=t;
+  $('nc-clear').hidden=!has;
+}
+function ncLoad(){
+  $('nc-state').textContent='Loading...';
+  fetch('/api/nextcloud').then(function(r){
+    return r.json().then(function(d){if(!r.ok)throw new Error(d.error||d.message||('Error '+r.status));return d})
+  }).then(ncShow).catch(function(x){$('nc-state').textContent=x.message||'Could not read the Nextcloud settings.'})
+}
+function ncPost(u,body){
+  return fetch(u,{method:'POST',headers:body?{'Content-Type':'application/json'}:{},body:body||undefined}).then(function(r){
+    return r.text().then(function(t){
+      var d=null;try{d=JSON.parse(t)}catch(e){}
+      if(!r.ok)throw new Error((d&&(d.error||d.message))||t||('Error '+r.status));
+      return d||{}
+    })
+  })
+}
+function ncSave(){
+  if(busy)return;
+  var body={url:$('nc-url').value.trim(),user:$('nc-user').value.trim(),category:$('nc-cat').value.trim(),password:$('nc-pass').value};
+  busy=true;$('nc-save').disabled=true;say('Saving...');
+  ncPost('/api/nextcloud',JSON.stringify(body)).then(function(d){
+    busy=false;$('nc-save').disabled=false;ncShow(d);
+    say("Saved on the device. Nothing was uploaded. Use Sync now (or Save / Sync in a note) on the device when you're ready.");
+  }).catch(function(x){busy=false;$('nc-save').disabled=false;say(x.message)})
+}
+function ncClear(){
+  if(busy)return;
+  if(!confirm('Forget the Nextcloud app password and sync records on this device? Notes already in Nextcloud stay there.'))return;
+  busy=true;$('nc-clear').disabled=true;say('Forgetting...');
+  ncPost('/api/nextcloud/forget').then(function(d){
+    busy=false;$('nc-clear').disabled=false;ncShow(d);
+    say('Nextcloud was forgotten on this device. Notes already in Nextcloud stay there.');
+  }).catch(function(x){busy=false;$('nc-clear').disabled=false;say(x.message)})
+}
 function del(p,e){
   if(busy)return;
   if(!confirm('Delete "'+e.n+'" from the device?'+(e.d?'\n\nA folder can be deleted only when it is empty.':'')))return;
@@ -252,8 +338,8 @@ function ser(root){
 }
 function view(){
   var on=!!note;
-  $('lv').hidden=on;$('list').hidden=on;$('ev').hidden=!on;doc.hidden=!on;
-  $('tn').disabled=on||!!moving;$('tc').disabled=on;
+  $('lv').hidden=on;$('list').hidden=on;$('ev').hidden=!on;doc.hidden=!on;$('nc').hidden=true;
+  $('tn').disabled=on||!!moving;$('tc').disabled=on||!!moving;$('tnc').disabled=on||!!moving;
   if(on){$('en').textContent=note.n.replace(/\.(rtf|md)$/i,'');$('es').className=dirty?'on':''}
 }
 function edit(p,e){
@@ -343,6 +429,9 @@ function start(list){
 }
 $('tn').onclick=function(){tab='notes';go(NOTES)};
 $('tc').onclick=function(){tab='card';go('/')};
+$('tnc').onclick=function(){tab='nextcloud';moving=null;say('');show()};
+$('nc-save').onclick=ncSave;
+$('nc-clear').onclick=ncClear;
 $('up').onclick=function(){$('pick').click()};
 $('pick').onchange=function(){start(this.files);this.value=''};
 $('mk').onclick=function(){

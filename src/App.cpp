@@ -2605,6 +2605,10 @@ void App::keyboardLayoutMenu() {
   }
 }
 
+namespace {
+std::string syncNotReadyLabel();  // defined with the sync screens below
+}
+
 // Note settings as a plain list. True if the home screen was asked for.
 bool App::noteSettingsText() {
   const bool touch = hw::hasTouch();
@@ -2629,7 +2633,7 @@ bool App::noteSettingsText() {
       menu.addStat("Last synced", "Not synced", " ");
     }
     std::vector<Action> actions;
-    menu.add("Save / Sync", drive::signedIn() ? "" : "Not signed in");
+    menu.add("Save / Sync", syncNotReadyLabel());
     actions.push_back(Sync);
     menu.add("Rename");
     actions.push_back(Rename);
@@ -2814,6 +2818,7 @@ void App::renameNote() {
       return;
     }
     drive::noteRenamed(from, to);
+    nextcloud::noteRenamed(from, to);
     noteName_ = to;
     settings_.lastNote = to;
     for (std::string& r : settings_.recent) {
@@ -2829,14 +2834,15 @@ bool App::deleteNote() {
   if (name.empty()) return false;
   const std::string body =
       "Delete \"" + name +
-      "\"?\n\nIf you've already synced / saved the note to Google Drive, deleting it here only deletes it from "
-      "the device, not in Google Drive.";
+      "\"?\n\nIf you've already synced the note, deleting it here only deletes it from the device, not from "
+      "Google Drive or Nextcloud.";
   if (!confirmAction("Are you sure?", "Yes, delete it", nullptr, body)) return false;
   if (!storage::deleteNote(name)) {
     message("Could not delete", "The note could not be removed from the SD card.");
     return false;
   }
   drive::noteDeleted(name);
+  nextcloud::noteDeleted(name);
   settings_.recent.erase(std::remove(settings_.recent.begin(), settings_.recent.end(), name),
                          settings_.recent.end());
   if (settings_.lastNote == name) {
@@ -3550,7 +3556,25 @@ void App::wifiSetup() {
 
 // --- Sync ------------------------------------------------------------------------------
 
-void App::status(const char* line) { progress("Google Drive", line); }
+namespace {
+
+constexpr const char* kSyncGoogle = "google";
+constexpr const char* kSyncNextcloud = "nextcloud";
+
+// Which provider "Sync now" and a note's "Save / Sync" use. Nothing here talks
+// to the network; a sync only ever starts from one of those two button presses.
+bool nextcloudActive() { return storage::syncService() == kSyncNextcloud; }
+
+// Empty when the selected provider is ready, otherwise the short note shown
+// beside Save / Sync.
+std::string syncNotReadyLabel() {
+  if (nextcloudActive()) return nextcloud::configured() ? "" : "Not set up";
+  return drive::signedIn() ? "" : "Not signed in";
+}
+
+}  // namespace
+
+void App::status(const char* line) { progress(syncTitle_.c_str(), line); }
 
 bool App::cancelled() { return backPressed(); }
 
@@ -3582,21 +3606,32 @@ void App::showSignIn(const char* url, const char* userCode) {
   hw::parkPanel();  // the wait for approval that follows does not run idle()
 }
 
-// Sync / Save, from the home screen: sync now, or disconnect from Google Drive
-// so that the next sync can sign in to a different Google account.
+// Sync / Save, from the home screen: sync now with the chosen service, open
+// its settings, or share files with a browser. The radio is used only for the
+// duration of an action started here.
 void App::syncMenu() {
-  enum class SyncAction { SyncNow, Disconnect, ShareHotspot, ShareNetwork };
+  enum class SyncAction { SyncNow, Settings, ShareHotspot, ShareNetwork };
   int selected = 0;
   bool focusBack = false;
   const std::string hotspotName = storage::hotspot().name;
   for (;;) {
+    const bool useNextcloud = nextcloudActive();
+    const bool nextcloudReady = nextcloud::configured();
     const bool signedIn = drive::signedIn();
     const std::vector<storage::WifiCredential> savedWifi = storage::loadWifi();
     ui::Menu menu;
     menu.title = "Sync / Save";
     std::vector<SyncAction> actions;
     std::string syncDetail;
-    if (signedIn) {
+    if (useNextcloud) {
+      if (!nextcloudReady) {
+        syncDetail = "Nextcloud is not set up";
+      } else {
+        const uint32_t lastSync = nextcloud::lastSyncedAt();
+        const std::string when = lastSync != 0 ? storage::formatWhen(lastSync, true) : std::string();
+        syncDetail = when.empty() ? "Nextcloud: not synced yet" : "Nextcloud: last synced " + when;
+      }
+    } else if (signedIn) {
       const uint32_t lastSync = drive::lastSyncedAt();
       if (lastSync != 0) {
         const std::string when = storage::formatWhen(lastSync, true);
@@ -3610,15 +3645,12 @@ void App::syncMenu() {
     syncDetail += savedWifi.empty() ? "Not set up" : savedWifi.front().ssid;
     menu.add("Sync now", {}, false, syncDetail);
     menu.items.back().syncCard = true;
+    menu.items.back().cardIcon = useNextcloud ? ui::CardIcon::Nextcloud : ui::CardIcon::Drive;
     actions.push_back(SyncAction::SyncNow);
-    if (signedIn) {
-      menu.add("Disconnect Google Drive");
-      menu.items.back().stippleSelect = true;
-      actions.push_back(SyncAction::Disconnect);
-    }
-    // Without Google: the notes (and the card's books) in a computer's
-    // browser. A card each, like the one above: which Wi-Fi network it is, and
-    // who joins it.
+    menu.add("Sync settings", useNextcloud ? "Nextcloud" : "Google Drive");
+    actions.push_back(SyncAction::Settings);
+    // The notes (and the card's books) in a computer's browser. A card each,
+    // like the one above: which Wi-Fi network it is, and who joins it.
     menu.add("Share by hotspot", {}, false, "Wi-Fi: " + hotspotName + "\nYour computer joins it");
     menu.items.back().syncCard = true;
     menu.items.back().cardIcon = ui::CardIcon::Hotspot;
@@ -3632,36 +3664,125 @@ void App::syncMenu() {
     menu.selected = selected < static_cast<int>(menu.items.size()) ? selected : 0;
     menu.backFocused = focusBack;
     focusBack = false;
-    const int i = runMenu(menu, "Select",
-                          signedIn ? "Disconnect to sync with a different Google account."
-                                   : "Sync now asks you to sign in to Google.");
+    const char* note;
+    if (useNextcloud) {
+      note = nextcloudReady ? "Sync now uploads changes to Nextcloud Notes. Wi-Fi stays off otherwise."
+                            : "Set up Nextcloud from the Share page, or pick Google Drive in Sync settings.";
+    } else {
+      note = signedIn ? "Sync now uploads changes to Google Drive. Wi-Fi stays off otherwise."
+                      : "Sync now asks you to sign in to Google.";
+    }
+    const int i = runMenu(menu, "Select", note);
     if (i < 0) return;
     selected = i;
-    if (actions[static_cast<size_t>(i)] == SyncAction::Disconnect) {
-      ui::Menu confirm;
-      confirm.title = "Disconnect Google Drive?";
-      confirm.add("Cancel");
-      confirm.add("Disconnect");
-      if (runMenu(confirm, "Select", "Notes already in Drive stay there.") != 1) continue;
-      drive::signOut();
-      selected = 0;
-      message("Google Drive disconnected",
-              "The next sync asks you to sign in, and you can choose a different Google account then. Every note is "
-              "uploaded to that account. The files already in the old account's Drive stay where they are.");
-    } else if (actions[static_cast<size_t>(i)] == SyncAction::ShareHotspot) {
-      shareFiles(true);
-    } else if (actions[static_cast<size_t>(i)] == SyncAction::ShareNetwork) {
-      shareFiles(false);
-    } else {
-      // Not connected: the sync itself shows the sign-in screen.
-      if (syncNow()) focusBack = true;
+    switch (actions[static_cast<size_t>(i)]) {
+      case SyncAction::Settings:
+        syncSettings();
+        selected = 0;
+        break;
+      case SyncAction::ShareHotspot:
+        shareFiles(true);
+        break;
+      case SyncAction::ShareNetwork:
+        shareFiles(false);
+        break;
+      case SyncAction::SyncNow:
+        // Not connected: the sync itself shows the sign-in screen or setup help.
+        if (syncNow()) focusBack = true;
+        break;
+    }
+  }
+}
+
+// The provider used by Sync now, and the way to disconnect either service.
+// Saving Nextcloud credentials happens in the browser Share page and never
+// starts an upload.
+void App::syncSettings() {
+  enum class SettingsAction { Google, Nextcloud, DisconnectGoogle, ForgetNextcloud };
+  for (;;) {
+    ui::Menu menu;
+    menu.title = "Sync settings";
+    std::vector<SettingsAction> actions;
+    const bool googleActive = storage::syncService() == kSyncGoogle;
+    const bool nextcloudReady = nextcloud::configured();
+    menu.add("Google Drive", googleActive ? "Active" : "Use");
+    actions.push_back(SettingsAction::Google);
+    menu.add("Nextcloud Notes", !googleActive && nextcloudReady ? "Active" : nextcloudReady ? "Use" : "Not set up");
+    actions.push_back(SettingsAction::Nextcloud);
+    if (drive::signedIn()) {
+      menu.add("Disconnect Google Drive");
+      menu.items.back().stippleSelect = true;
+      actions.push_back(SettingsAction::DisconnectGoogle);
+    }
+    if (!storage::loadNextcloudPassword().empty()) {
+      menu.add("Forget Nextcloud password");
+      menu.items.back().stippleSelect = true;
+      actions.push_back(SettingsAction::ForgetNextcloud);
+    }
+    const int i = runMenu(menu, "Select", "The chosen service is used by Sync now and Save / Sync.");
+    if (i < 0) return;
+    switch (actions[static_cast<size_t>(i)]) {
+      case SettingsAction::Google:
+        if (!googleActive && !storage::setSyncService(kSyncGoogle)) {
+          message("Sync settings", "Could not write /XType/config.json on the SD card.");
+          continue;
+        }
+        return;
+      case SettingsAction::Nextcloud:
+        if (!nextcloudReady) {
+          message("Nextcloud is not set up",
+                  "Start Share by hotspot or Share over Wi-Fi on this device, open the address it shows in a "
+                  "browser, choose Nextcloud, and enter the server address, user name and app password. Saving "
+                  "them does not upload anything.");
+          continue;
+        }
+        if (googleActive && !storage::setSyncService(kSyncNextcloud)) {
+          message("Sync settings", "Could not write /XType/config.json on the SD card.");
+          continue;
+        }
+        return;
+      case SettingsAction::DisconnectGoogle: {
+        ui::Menu confirm;
+        confirm.title = "Disconnect Google Drive?";
+        confirm.add("Cancel");
+        confirm.add("Disconnect");
+        if (runMenu(confirm, "Select", "Notes already in Drive stay there.") != 1) continue;
+        drive::signOut();
+        message("Google Drive disconnected",
+                "The next Google sync asks you to sign in, and you can choose a different Google account then. Every "
+                "note is uploaded to that account. Files already in the old account's Drive stay where they are.");
+        continue;
+      }
+      case SettingsAction::ForgetNextcloud: {
+        ui::Menu confirm;
+        confirm.title = "Forget Nextcloud password?";
+        confirm.add("Cancel");
+        confirm.add("Forget");
+        if (runMenu(confirm, "Select", "Notes already in Nextcloud stay there.") != 1) continue;
+        storage::saveNextcloudPassword("");
+        nextcloud::signOut();
+        message("Nextcloud disconnected",
+                "The app password and sync records were removed from the device. Notes already in Nextcloud stay "
+                "there. To sync again, enter a new app password on the Share page.");
+        continue;
+      }
     }
   }
 }
 
 bool App::syncNow() {
   hw::setPowerSaving(false);
-  if (!drive::configured()) {
+  const bool useNextcloud = nextcloudActive();
+  syncTitle_ = useNextcloud ? "Nextcloud" : "Google Drive";
+  if (useNextcloud) {
+    if (!nextcloud::configured()) {
+      message("Nextcloud is not set up",
+              "Start Share by hotspot or Share over Wi-Fi on this device, open the address it shows in a browser, "
+              "choose Nextcloud, and enter the server address, user name and app password. Saving them does not "
+              "upload anything. Or choose Google Drive under Sync settings.");
+      return false;
+    }
+  } else if (!drive::configured()) {
     message("Google Drive is not set up", "Create a Google OAuth client (type \"TVs and Limited Input devices\") and "
                                           "put its ID and secret in /XType/config.json on the SD card. The setup "
                                           "guide in the XType folder on your computer has the steps.");
@@ -3699,13 +3820,13 @@ bool App::syncNow() {
   if (!wasFailed && saveFailed_) progress("Connecting...", firstStep);
   if (restartBt || keyboard::running()) {
     for (int tries = 0; tries < 50 && !keyboard::end(); ++tries) delay(100);
-    progress("Google Drive", "Looking for your Wi-Fi network...");
+    progress(syncTitle_.c_str(), "Looking for your Wi-Fi network...");
   }
   logHeap("sync: BLE off");
 
   std::string failureTitle;
   std::string failure;
-  if (!(restartBt || keyboard::running())) progress("Google Drive", "Looking for your Wi-Fi network...");
+  if (!(restartBt || keyboard::running())) progress(syncTitle_.c_str(), "Looking for your Wi-Fi network...");
   const std::vector<net::Network> visible = net::scan();
   const storage::WifiCredential* use = nullptr;
   for (const auto& cred : saved) {
@@ -3725,7 +3846,7 @@ bool App::syncNow() {
   } else {
     char body[160];
     snprintf(body, sizeof(body), "Connecting to \"%s\"...", use->ssid.c_str());
-    progress("Google Drive", body);
+    progress(syncTitle_.c_str(), body);
     const net::ConnectResult r = net::connect(use->ssid, use->password, kWifiTimeoutMs, backPressed);
     switch (r) {
       case net::ConnectResult::Connected:
@@ -3755,17 +3876,17 @@ bool App::syncNow() {
   }
   logHeap("sync: Wi-Fi up");
 
-  drive::Result result;
+  syncapi::Result result;
   if (failure.empty()) {
     bool haveTime = false;
     bool cancelled = false;
     for (int attempt = 1; attempt <= 3; ++attempt) {
       if (attempt == 1) {
-        progress("Google Drive", "Starting the handshake...");
+        progress(syncTitle_.c_str(), "Starting the handshake...");
       } else {
         char body[64];
         snprintf(body, sizeof(body), "Starting the handshake... (attempt %d of 3)", attempt);
-        progress("Google Drive", body);
+        progress(syncTitle_.c_str(), body);
       }
       bool freshTime = false;
       haveTime = net::syncClock(storage::timezone().c_str(), storage::clockValid(), 15000, backPressed, &freshTime,
@@ -3793,7 +3914,7 @@ bool App::syncNow() {
                   "(clear any login screen on your phone), or switch to a phone hotspot under Wi-Fi.";
       }
     } else if (haveTime) {
-      result = drive::sync(*this, use->ssid.c_str());
+      result = useNextcloud ? nextcloud::sync(*this, use->ssid.c_str()) : drive::sync(*this, use->ssid.c_str());
       logHeap("sync: done");
       Serial.printf("[stack] loop task minimum free during sync: %u bytes\n",
                     static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
@@ -3807,11 +3928,11 @@ bool App::syncNow() {
   if (outOfRange) {
     return offerWifi("No saved network in range", "Turn on your hotspot, or add this network.") ? syncNow() : false;
   }
-  const char* title = "Google Drive";
+  const char* title = syncTitle_.c_str();
   if (failure.empty()) {
-    title = result.ok ? "Backup complete" : (result.title.empty() ? "Google Drive" : result.title.c_str());
+    title = result.ok ? "Backup complete" : (result.title.empty() ? syncTitle_.c_str() : result.title.c_str());
   } else {
-    title = failureTitle.empty() ? "Google Drive" : failureTitle.c_str();
+    title = failureTitle.empty() ? syncTitle_.c_str() : failureTitle.c_str();
   }
   message(title, failure.empty() ? result.message.c_str() : failure.c_str());
   return failure.empty() && result.ok;

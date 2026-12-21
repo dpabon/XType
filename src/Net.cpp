@@ -57,7 +57,7 @@ bool ensureClient() {
   return g_client && g_http;
 }
 
-bool beginRequest(const String& url, const String& bearer, const char* contentType, String& hostOut) {
+bool beginRequest(const String& url, const String& authorization, const char* contentType, String& hostOut) {
   hostOut = extractHost(url);
   // Keep-alive sockets belong to one host: drop them when switching endpoints
   // (e.g. oauth2.googleapis.com -> www.googleapis.com).
@@ -65,7 +65,7 @@ bool beginRequest(const String& url, const String& bearer, const char* contentTy
   if (!ensureClient()) return false;
   g_lastHost = hostOut;
   if (!g_http->begin(*g_client, url)) return false;
-  if (bearer.length()) g_http->addHeader("Authorization", "Bearer " + bearer);
+  if (authorization.length()) g_http->addHeader("Authorization", authorization);
   if (contentType && *contentType) g_http->addHeader("Content-Type", contentType);
   return true;
 }
@@ -113,6 +113,50 @@ Response finish(int status, const String& host) {
                 static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()),
                 host.c_str());
   closeConnections();
+  return r;
+}
+
+// A Print/Stream endpoint for HTTPClient::writeToStream that appends to an
+// open file on the card, one received block at a time.
+class FileStream : public Stream {
+ public:
+  explicit FileStream(FsFile& file) : file_(file) {}
+  int available() override { return 0; }
+  int read() override { return -1; }
+  int peek() override { return -1; }
+  void flush() override {}
+  size_t write(uint8_t b) override { return file_.write(&b, 1) == 1 ? 1 : 0; }
+  size_t write(const uint8_t* data, size_t len) override { return file_.write(data, len); }
+
+ private:
+  FsFile& file_;
+};
+
+// Like finish(), but a 2xx body is streamed into `file` (chunked replies
+// decoded by HTTPClient) so a note's text never has to fit in RAM.
+Response finishToFile(int status, const String& host, FsFile& file) {
+  Response r;
+  if (status <= 0) {
+    r.status = status;
+    return finish(status, host);
+  }
+  r.status = status;
+  FileStream sink(file);
+  const int n = g_http->writeToStream(&sink);
+  if (n < 0) {
+    char tlsBuf[80] = {};
+    if (g_client) r.tlsError = g_client->lastError(tlsBuf, sizeof(tlsBuf));
+    g_http->end();
+    r.status = n;
+    r.error = classifyTransportError(n, r.tlsError, host);
+    Serial.printf("[net] stream err=%d kind=%d tls=%d (%s) wifi=%d rssi=%d heap=%u/%u host=%s\n", n,
+                  static_cast<int>(r.error), r.tlsError, tlsBuf, static_cast<int>(WiFi.status()), WiFi.RSSI(),
+                  static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()),
+                  host.c_str());
+    closeConnections();
+    return r;
+  }
+  g_http->end();
   return r;
 }
 
@@ -258,50 +302,62 @@ bool syncClock(const char* tz, bool haveTrustedTime, uint32_t timeoutMs, CancelF
   return haveTrustedTime;
 }
 
-Response request(const char* method, const String& url, const String& bearer, const char* contentType,
-                 const String& body) {
+Response send(const char* method, const String& url, const SendOptions& opt) {
   Response r;
   for (int attempt = 0; attempt < 2; ++attempt) {
     String host;
-    if (!beginRequest(url, bearer, contentType, host)) {
+    if (!beginRequest(url, opt.authorization, opt.contentType, host)) {
       closeConnections();
       r = beginFailureResponse();
     } else {
-      // HTTPClient takes a mutable pointer but does not modify the payload.
-      r = finish(g_http->sendRequest(method, reinterpret_cast<uint8_t*>(const_cast<char*>(body.c_str())), body.length()),
-                 host);
+      int status = 0;
+      if (opt.body) {
+        // HTTPClient takes a mutable pointer but does not modify the payload.
+        status = g_http->sendRequest(method, reinterpret_cast<uint8_t*>(const_cast<char*>(opt.body->c_str())),
+                                     opt.body->length());
+      } else if (opt.upload && opt.uploadSize > 0) {
+        status = g_http->sendRequest(method, opt.upload, opt.uploadSize);
+      } else {
+        status = g_http->sendRequest(method, static_cast<uint8_t*>(nullptr), 0);
+      }
+      if (opt.saveTo && status >= 200 && status < 300) {
+        r = finishToFile(status, host, *opt.saveTo);
+      } else {
+        r = finish(status, host);
+      }
     }
-    if (attempt == 0 && shouldRetryTransport(r)) {
+    // A response written to a file is retried by its caller with a fresh file
+    // (and only where retrying cannot create a note twice).
+    if (attempt == 0 && opt.retry && !opt.saveTo && shouldRetryTransport(r)) {
       closeConnections();
       delay(350);
-      if (connected()) continue;
+      if (connected()) {
+        if (opt.upload && opt.uploadSize > 0 && !opt.upload->seekSet(0)) break;
+        continue;
+      }
     }
     break;
   }
   return r;
 }
 
+Response request(const char* method, const String& url, const String& bearer, const char* contentType,
+                 const String& body) {
+  SendOptions opt;
+  if (bearer.length()) opt.authorization = "Bearer " + bearer;
+  opt.contentType = contentType;
+  opt.body = &body;
+  return send(method, url, opt);
+}
+
 Response upload(const char* method, const String& url, const String& bearer, const char* contentType, FsFile& file,
                 size_t size) {
-  Response r;
-  for (int attempt = 0; attempt < 2; ++attempt) {
-    String host;
-    if (!beginRequest(url, bearer, contentType, host)) {
-      closeConnections();
-      r = beginFailureResponse();
-    } else if (size == 0) {
-      r = finish(g_http->sendRequest(method, static_cast<uint8_t*>(nullptr), 0), host);
-    } else {
-      r = finish(g_http->sendRequest(method, &file, size), host);
-    }
-    if (attempt == 0 && shouldRetryTransport(r) && (size == 0 || file.seekSet(0))) {
-      closeConnections();
-      delay(350);
-      if (connected()) continue;
-    }
-    break;
-  }
-  return r;
+  SendOptions opt;
+  if (bearer.length()) opt.authorization = "Bearer " + bearer;
+  opt.contentType = contentType;
+  opt.upload = &file;
+  opt.uploadSize = size;
+  return send(method, url, opt);
 }
 
 void closeConnections() {

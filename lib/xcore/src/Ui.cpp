@@ -216,6 +216,24 @@ void drawDriveLogo(Canvas& c, int ox, int oy) {
   }
 }
 
+// Crisp 48x48 1-bit monochrome cloud mark for Nextcloud Notes.
+void drawCloudLogo(Canvas& c, int ox, int oy) {
+  for (int py = 0; py < 48; ++py) {
+    const float fy = static_cast<float>(py) + 0.5f;
+    for (int px = 0; px < 48; ++px) {
+      const float fx = static_cast<float>(px) + 0.5f;
+      auto inCircle = [&](float cx, float cy, float r) {
+        const float dx = fx - cx;
+        const float dy = fy - cy;
+        return dx * dx + dy * dy <= r * r;
+      };
+      const bool inCloud = inCircle(16.5f, 29.5f, 8.5f) || inCircle(25.5f, 21.5f, 11.0f) ||
+                           inCircle(35.5f, 29.5f, 8.5f) || (fx >= 16.0f && fx <= 36.0f && fy >= 27.0f && fy <= 38.5f);
+      if (inCloud) c.pixel(ox + px, oy + py, true);
+    }
+  }
+}
+
 // Opposing circular sync arrows glyph centered at (cx, cy), leaving background transparent.
 void drawSyncGlyph(Canvas& c, int cx, int cy, int r) {
   auto inTri = [](float fx, float fy, float x0, float y0, float x1, float y1, float x2, float y2) {
@@ -1306,6 +1324,8 @@ MenuLayout Menu::draw(Canvas& c, bool reserveButtonBar, bool showBackChevron) co
         drawHotspotIcon(c, logoX, logoY);
       } else if (it.cardIcon == CardIcon::HomeWifi) {
         drawHomeWifiIcon(c, logoX, logoY);
+      } else if (it.cardIcon == CardIcon::Nextcloud) {
+        drawCloudLogo(c, logoX, logoY);
       } else {
         drawDriveLogo(c, logoX, logoY);
       }
@@ -1320,7 +1340,7 @@ MenuLayout Menu::draw(Canvas& c, bool reserveButtonBar, bool showBackChevron) co
         detailBase += syncLineStep;
         c.drawTextEllipsis(df, labelX, detailBase, line.c_str(), maxTextW);
       }
-      if (it.cardIcon == CardIcon::Drive) {
+      if (it.cardIcon == CardIcon::Drive || it.cardIcon == CardIcon::Nextcloud) {
         drawSyncGlyph(c, boxX + boxW - kSyncGlyphRight, boxY + ch / 2, kSyncGlyphR);
       } else {
         drawTransferGlyph(c, boxX + boxW - kSyncGlyphRight, boxY + ch / 2, kSyncGlyphR);

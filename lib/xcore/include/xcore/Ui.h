@@ -101,6 +101,7 @@ enum class CardIcon : uint8_t {
   Drive,     // the Google Drive mark, and the two arrows of a sync
   Hotspot,   // the device with waves coming off it: it is the Wi-Fi network
   HomeWifi,  // a house with a Wi-Fi fan in it: the network already there
+  Nextcloud, // a cloud, for the Nextcloud Notes sync
 };
 
 // A small mark before a row's label that says what the row does.

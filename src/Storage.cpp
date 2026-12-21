@@ -21,6 +21,7 @@
 #include "xcore/Font.h"
 #include "xcore/FontData.h"
 #include "xcore/KeyLayout.h"
+#include "xcore/Nextcloud.h"
 #include "xcore/RichText.h"
 #include "xcore/Rtf.h"
 #include "xcore/Util.h"
@@ -540,6 +541,39 @@ bool setGoogleClient(const std::string& id, const std::string& secret) {
   return writeJson(kConfigPath, doc, true);
 }
 
+NextcloudConfig nextcloudConfig() {
+  NextcloudConfig cfg;
+  JsonDocument doc;
+  readJson(kConfigPath, doc);
+  cfg.url = doc["nextcloud_url"] | "";
+  cfg.user = doc["nextcloud_user"] | "";
+  cfg.category = doc["nextcloud_category"] | xcore::nc::kDefaultCategory;
+  return cfg;
+}
+
+bool saveNextcloudConfig(const std::string& url, const std::string& user, const std::string& category) {
+  JsonDocument doc;
+  readJson(kConfigPath, doc);
+  doc["nextcloud_url"] = url;
+  doc["nextcloud_user"] = user;
+  doc["nextcloud_category"] = category;
+  return writeJson(kConfigPath, doc, true);
+}
+
+std::string syncService() {
+  JsonDocument doc;
+  readJson(kConfigPath, doc);
+  const char* service = doc["sync_service"] | "google";
+  return std::string(service) == "nextcloud" ? "nextcloud" : "google";
+}
+
+bool setSyncService(const std::string& service) {
+  JsonDocument doc;
+  readJson(kConfigPath, doc);
+  doc["sync_service"] = service == "nextcloud" ? "nextcloud" : "google";
+  return writeJson(kConfigPath, doc, true);
+}
+
 SelfTest selfTest(int cycles) {
   SelfTest r;
   const std::string file = std::string(kRootDir) + "/.selftest";
@@ -962,6 +996,25 @@ void saveRefreshToken(const std::string& token) {
     prefs.remove("gtok");
   } else {
     prefs.putString("gtok", token.c_str());
+  }
+  prefs.end();
+}
+
+std::string loadNextcloudPassword() {
+  Preferences prefs;
+  if (!prefs.begin(kNvsNamespace, true)) return {};
+  const String p = prefs.getString("ncpw", "");
+  prefs.end();
+  return std::string(p.c_str());
+}
+
+void saveNextcloudPassword(const std::string& password) {
+  Preferences prefs;
+  if (!prefs.begin(kNvsNamespace, false)) return;
+  if (password.empty()) {
+    prefs.remove("ncpw");
+  } else {
+    prefs.putString("ncpw", password.c_str());
   }
   prefs.end();
 }

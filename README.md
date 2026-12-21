@@ -16,9 +16,9 @@ Pair a Bluetooth LE keyboard and write. Bold, italic, underline, headings,
 quotes, inline code, lists, and horizontal rules are a key command away — or
 typed live in Markdown (`# `, `**bold**`, `*italic*`, `__underline__`, `> `,
 `` `code` ``, `- `, `1. `, `---`) with one clean Rich Text view — the page
-scrolls in half-pages, and notes back up to Google Drive over your phone's
-hotspot, or go to and from a computer's browser over Wi-Fi with no account at
-all.
+scrolls in half-pages, and notes back up to Google Drive or Nextcloud Notes
+over your phone's hotspot, or go to and from a computer's browser over Wi-Fi
+with no account at all.
 
 ## Status
 
@@ -175,7 +175,7 @@ Menus can also be worked from the keyboard: Up and Down move, Enter or the Right
 
 The home screen is a list: New note, the three most recent notes (each in an outline with a folded corner), All notes, then Settings, Keyboard, Wi-Fi, Sync / Save and, on the X4 Pro, Backlight.
 
-**Keyboard** and **Wi-Fi** share one layout: the keyboard or network in use heads the list with a checkmark (`Connected` / `Active`), and nothing sits in the upper-right corner of these pages or of **Sync / Save**. On **Sync / Save**, **Sync now** renders as a rounded Google Drive logo card displaying `Last synced:` plus a 3rd `Wi-Fi:` row for the active network that will be used to sync (highlighted with CrossPoint's 25% stipple fill when selected), followed by **Disconnect Google Drive** and the two sharing cards. The cards are set close, so that all three and the Disconnect row are on one page in landscape on every device. Completing a sync cleanly refreshes both the QR sign-in and result screens and lands focus on the Back arrow.
+**Keyboard** and **Wi-Fi** share one layout: the keyboard or network in use heads the list with a checkmark (`Connected` / `Active`), and nothing sits in the upper-right corner of these pages or of **Sync / Save**. On **Sync / Save**, **Sync now** renders as a rounded card with the mark of the chosen service (Google Drive's logo or a cloud for Nextcloud Notes), the last-sync line, and a third `Wi-Fi:` row for the network that will be used to sync (highlighted with CrossPoint's 25% stipple fill when selected). Below it are **Sync settings** (the service chooser and the rows to disconnect either account) and the two sharing cards. Completing a sync cleanly refreshes both the QR sign-in (Google only) and result screens and lands focus on the Back arrow.
 
 An earlier, rounded look for the X4 Pro (round buttons with drop shadows, note cards) is kept in the source as the "Bubble UI": the git tag `bubble-ui` is a snapshot of it, and one line in `App::begin()` (`ui::setPlainUi(...)`) switches it back on.
 
@@ -187,7 +187,7 @@ An earlier, rounded look for the X4 Pro (round buttons with drop shadows, note c
 | Settings | Font (Serif or Sans), Font size (XS to XXL), Orientation (defaults to **Landscape**), **Time zone** (23 global zones saved to `/XType/config.json`), **Keyboard layout** (US English, or one of 29 others for keyboards of other countries; see [Keyboard layouts](#keyboard-layouts)) and, on the X4 Pro, **Typing refresh**: **Two-step** (what is typed shows sooner, lighter, then darkens) or **One-step** (a single, longer refresh, as before) |
 | Keyboard | The connected keyboard at the top of the list with a checkmark (a line above the list says "Searching..." or that none is paired when none is connected), **Switch to** saved keyboards (each with a two-arrows mark), **Pair a new keyboard** and **Keyboard layout** (the same list as in Settings), each in a rectangle of its own, and **Forget** rows (each with a bin mark) |
 | Wi-Fi | The network in use at the top of the list with a checkmark, **Switch to** saved networks (two-arrows mark), **Find a network** in a rectangle (up to four remembered for syncing), and **Forget** rows (bin mark) |
-| Sync / Save | Rounded Google Drive **Sync now** card (showing `Last synced:` and a 3rd `Wi-Fi:` active network row, with 3× clock handshake retries), and **Disconnect Google Drive** (forgets the sign-in without removing existing Drive files). If no saved network is in range, offers **Wi-Fi settings**, **Try again** or **Cancel**. Two more cards of the same kind, without Google: **Share by hotspot** (the device's own Wi-Fi network) and **Share over Wi-Fi** (a network it joins), each putting the notes and the card's books in a computer's browser; see [Sharing files over Wi-Fi](#sharing-files-over-wi-fi) |
+| Sync / Save | Rounded **Sync now** card for the chosen service, with its mark, last-sync line and a 3rd `Wi-Fi:` active network row (with 3× clock handshake retries), then **Sync settings** (choose Google Drive or Nextcloud Notes; disconnect either account without removing its existing files). If no saved network is in range, offers **Wi-Fi settings**, **Try again** or **Cancel**. Two more cards of the same kind: **Share by hotspot** (the device's own Wi-Fi network) and **Share over Wi-Fi** (a network it joins), each putting the notes, the card's books and the Nextcloud setup form in a computer's browser; see [Sharing files over Wi-Fi](#sharing-files-over-wi-fi) |
 | Backlight (X4 Pro) | On/off, brightness and warmth. By keyboard: Up/Down choose a row, Left/Right change it, and **Done** closes the panel |
 | Exit to Launcher | Only when installed through Launcher: saves and returns to it |
 | Switch to CrossPoint | Only when installed side by side with CrossPoint: saves, disconnects Bluetooth, and restarts into CrossPoint |
@@ -387,11 +387,12 @@ In a note, press the OK button or `Cmd/Ctrl+M` or on X4 Pro short-press the
 bottom capacitive Home button (short-pressing again returns to the note;
 long-pressing exits straight to the Home menu). The screen shows the note's
 name and a table of **Last saved** and **Last synced** (each with its word
-count and time), then **Save / Sync** (starts a Google Drive sync directly from
-the open note, with up to 3 handshake retries), **Rename** (the next sync
-renames the Drive file instead of uploading a copy), **Delete note** (removes
-the note from the device while keeping any copy already synced to Google
-Drive), **Backlight** on the X4 Pro, and **Go home**.
+count and time), then **Save / Sync** (starts a sync with the chosen service,
+Google Drive or Nextcloud Notes, directly from the open note, with up to 3
+handshake retries), **Rename** (the next sync renames the cloud copy instead of
+uploading a second one), **Delete note** (removes the note from the device
+while keeping any copy already synced to Google Drive or Nextcloud),
+**Backlight** on the X4 Pro, and **Go home**.
 
 The X3 and X4 v1 (USB-C) have no battery-backed clock (X4 Pro and X4 v2
 ("Classic") include a BM8563 RTC). XType sets its clock from the network at
@@ -499,10 +500,34 @@ telling you.
 The device sleeps after 10 minutes without input. On waking, XType reopens the
 note at the cursor.
 
+### Nextcloud Notes
+
+XType can upload new and changed notes to one category (default `XType`) in a
+Nextcloud account with the Notes app installed. It is one-way, device to
+Nextcloud, and uses a Nextcloud **app password** over HTTPS. Renaming a note
+updates its Nextcloud title on the next sync; deleting it on the device leaves
+the Nextcloud note in place. Markdown notes upload as they are, and Rich Text
+notes are converted to Markdown while uploading.
+
+The connection is strictly manual and used only for the sync: **Sync now** or a
+note's **Save / Sync** saves the note, joins Wi-Fi, uploads, and turns Wi-Fi off
+again when it finishes, fails or is cancelled. Saving settings never contact
+Nextcloud, and no timer or background task starts a sync.
+
+Enter the server address, user name, app password and category on the browser
+page while **Share by hotspot** or **Share over Wi-Fi** is showing: open the
+**Nextcloud** tab, fill in the form and press **Save**. The app password is
+kept in the device's internal NVS storage and is never sent back to the page.
+If Google Drive is also set up, **Sync / Save → Sync settings** chooses which
+service **Sync now** uses and can forget either account.
+
+See [docs/nextcloud-setup.md](docs/nextcloud-setup.md) for creating the app
+password, the exact steps and troubleshooting.
+
 ### Sharing files over Wi-Fi
 
-Without Google Drive, the notes can be taken off the device (and put on it)
-from any browser. **Sync / Save** has a card for each of two ways:
+The notes can also be taken off the device (and put on it) from any browser
+without a cloud account. **Sync / Save** has a card for each of two ways:
 
 - **Share by hotspot**: the device becomes a Wi-Fi network of its own
   (`XType-` and four characters that tell one device from another). Join it
@@ -526,6 +551,10 @@ of its own screens:
 - **Books and files**: the rest of the card, folder by folder (the books and
   folders CrossPoint reads): download, upload into the folder in view, rename,
   move to another folder, delete a file or an empty folder, make a folder.
+- **Nextcloud**: the server address, user name, app password and category for
+  Nextcloud Notes backup, and a button to forget the saved app password.
+  Saving this form only writes to the device; it never contacts Nextcloud or
+  uploads a note. See [Nextcloud Notes](#nextcloud-notes).
 
 Pressing a note's name opens it on the page, to read and to edit: type, paste
 (text only), and format with the row of buttons (bold, italic, underline,
@@ -579,7 +608,10 @@ so a button press stops sharing once that file is through.
   and Eastern European languages (Latin-1, Latin Extended-A, and the Romanian
   ș and ț) and typographic punctuation; a keyboard layout types those. Other
   scripts show as boxes (and are preserved in the file).
-- **Sync** is one-way, device to Drive.
+- **Sync** is one-way, device to Google Drive or Nextcloud Notes, and runs only
+  when started by hand. Notes uploaded to Nextcloud are Markdown and are at
+  most 48 KB; edits made in Nextcloud are overwritten by the next upload of
+  that note.
 - **Files**: notes are Rich Text (`.rtf`). In other apps a list item appears
   as its bullet or number, a tab, and the text, rather than as that app's own
   list. Fonts and sizes other than XType's headings, colours, tables and
@@ -656,6 +688,10 @@ so a button press stops sharing once that file is through.
   and heading sizes back correctly.
 - A Google Drive sync from this build (the first one uploads every note again
   as a `.rtf` file).
+- Nextcloud Notes sync on a physical device: the app-password form, first
+  upload, changed-note and rename uploads, large notes, and turning Wi-Fi off
+  again are covered by compilation and host tests but have not yet been run
+  against a live Nextcloud server on the device.
 - The touch Copy and Cut buttons, and the "No keyboard" pill in portrait: drawn
   and covered by host tests, not pressed on the device by the author.
 - How much ghosting builds up in a long stretch of typing on one half page:

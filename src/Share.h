@@ -1,5 +1,6 @@
 // Sharing the card's files with a browser over Wi-Fi, for getting writing off
-// the device (and books on to it) without Google Drive.
+// the device (and books on to it) without a cloud account, plus the form that
+// saves the Nextcloud Notes connection details (without connecting).
 //
 // Two ways to reach it:
 //   - the device's own hotspot: the computer joins the device's Wi-Fi network;

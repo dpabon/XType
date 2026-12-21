@@ -2,12 +2,14 @@
 //
 //   /XType/notes/<name>.rtf  the notes (Rich Text)
 //   /XType/settings.json     font size, orientation, last note and cursor
-//   /XType/config.json       Google OAuth client id/secret (written by the user)
+//   /XType/config.json       Google OAuth client id/secret, Nextcloud server/user/category,
+//                            and which service Sync now uses (written by the user/page)
 //   /XType/sync.json         Drive file ids and checksums of what was uploaded
+//   /XType/nextcloud.json    Nextcloud note ids, etags and checksums of what was uploaded
 //   /XType/index.json        per-note word counts and save/sync times, for the menus
 //
-// Wi-Fi passwords and the Google refresh token are kept in the chip's NVS
-// instead, so they do not travel with the removable card.
+// Wi-Fi passwords, the Google refresh token and the Nextcloud app password are
+// kept in the chip's NVS instead, so they do not travel with the removable card.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -22,6 +24,7 @@ inline constexpr const char* kRootDir = "/XType";
 inline constexpr const char* kNotesDir = "/XType/notes";
 inline constexpr const char* kConfigPath = "/XType/config.json";
 inline constexpr const char* kSyncPath = "/XType/sync.json";
+inline constexpr const char* kNextcloudSyncPath = "/XType/nextcloud.json";
 
 // Creates the folders if needed. False if the card cannot be written.
 bool begin();
@@ -112,6 +115,19 @@ bool deleteNote(const std::string& name);
 // Sets the Google client values, keeping any other keys in the file.
 bool setGoogleClient(const std::string& id, const std::string& secret);
 
+// Nextcloud Notes connection, apart from the app password: the server address,
+// user name and category are in config.json; the app password is in NVS.
+struct NextcloudConfig {
+  std::string url;
+  std::string user;
+  std::string category;
+};
+NextcloudConfig nextcloudConfig();
+bool saveNextcloudConfig(const std::string& url, const std::string& user, const std::string& category);
+// Which sync provider "Sync now" uses: "google" (the default) or "nextcloud".
+std::string syncService();
+bool setSyncService(const std::string& service);
+
 // --- Settings (SD card) --------------------------------------------------------
 // Frames of the quick typing waveform (20 ms each at 50 Hz on X4).
 inline constexpr int kTypingFramesX4 = 4;
@@ -171,6 +187,8 @@ void forgetWifi(const std::string& ssid);
 
 std::string loadRefreshToken();
 void saveRefreshToken(const std::string& token);  // "" erases it
+std::string loadNextcloudPassword();
+void saveNextcloudPassword(const std::string& password);  // "" erases it
 
 // The device's own Wi-Fi network, for sharing files with a computer that joins
 // it: a name that tells one device from another ("XType-3F2A"), and a password
