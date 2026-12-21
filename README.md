@@ -1,5 +1,18 @@
 # XType
 
+## What is different in this fork
+
+This fork of XType adds:
+
+- **Keychron V1 Ultra 8K BLE pairing:** fixes for pairing and typing on the **Keychron V1 Ultra 8K** over its stock Bluetooth LE HID mode, including Secure Connections passkey pairing, Just Works fallback, robust security handling, Keychron report decoding, and UI diagnostics. See [Keychron V1 Ultra 8K pairing details](#keychron-v1-ultra-8k-pairing-details).
+- **About screen and build stamp:** **Settings → About** shows the device profile, firmware version, build commit/time, chip, flash size, SD card usage, display controller, resolution, touch/frontlight/RTC/IMU presence, and MAC address; `xt version` reports the same firmware/build info over the USB serial console.
+- **Nextcloud Notes backup:** one-way, on-demand upload of new and changed notes to a Nextcloud Notes category using an app password over HTTPS. See [Nextcloud Notes](#nextcloud-notes).
+- **Prebuilt X3 image:** [`dist/XType-x3.bin`](dist/XType-x3.bin), verified pairing and typing with a Keychron V1 Ultra 8K on an X3.
+
+The rest of this README describes XType itself.
+
+## About XType
+
 A bare-bones, distraction-free writing firmware for the **Xteink X3**
 (ESP32-C3, 792×528), **Xteink X4 v1 (USB-C)** (ESP32-C3, 800×480), **Xteink X4 v2
 ("Classic")** (ESP32-S3, 800×480 — Beta, not device tested), and **Xteink X4
@@ -20,18 +33,15 @@ scrolls in half-pages, and notes back up to Google Drive or Nextcloud Notes
 over your phone's hotspot, or go to and from a computer's browser over Wi-Fi
 with no account at all.
 
-## This fork: Keychron V1 Ultra 8K BLE pairing
+## Keychron V1 Ultra 8K pairing details
 
 This fork includes a prebuilt **Xteink X3** image, [`dist/XType-x3.bin`](dist/XType-x3.bin), with fixes for pairing and typing on the **Keychron V1 Ultra 8K** over its stock Bluetooth LE HID mode.
-
-Differences from upstream XType:
 
 - **Secure Connections passkey pairing:** displays a random 6-digit passkey and accepts it when typed on the keyboard followed by Enter (matching a `DISPLAY_ONLY` host with a `KEYBOARD_ONLY` keyboard).
 - **Just Works fallback:** if an attempt fails before any passkey action (for example, a page-turner remote that does not support MITM), the host retries with `mitm=false` so such remotes still pair.
 - **Robust security handling:** waits for security asynchronously with a bounded timeout instead of blocking indefinitely inside NimBLE; tolerates already-encrypted links and repeated initiation; handles stale bonds (`PINKEY_MISSING`) with NimBLE's delete-and-retry path; reports exact failures as `Pairing failed (<code>)`.
 - **Keychron report decoding:** parses Report Map keyboard array/bitmap layouts, carries modifiers across split NKRO reports, filters synthetic report IDs `0x10`/`0x11`/`0x12`, resolves the peer identity address, and truncates oversized Keychron GATT read answers to the 8-byte keyboard report prefix while preserving XType's 9-byte report cap.
 - **UI diagnostics:** the pairing and keyboard-switch screens show the failure reason when a connection attempt fails.
-- **About screen and build stamp:** **Settings → About** shows the device profile, firmware version, build commit/time, chip, flash size, SD card usage, display controller, resolution, touch/frontlight/RTC/IMU presence, and MAC address; `xt version` reports the same firmware/build info over the USB serial console.
 - **Existing XType BLE behavior preserved:** report/answer/scan taps, liveness `requestInputReport()`, raw-button edge tracking, and the keyboard repeat guard are unchanged.
 
 The prebuilt image is for **Xteink X3 only** (ESP32-C3, 792×528) and was built with `pio run -e x3`. It was verified pairing and typing with a Keychron V1 Ultra 8K on an X3. SHA-256:
