@@ -19,6 +19,7 @@
 #include "xcore/FontData.h"
 #include "xcore/HidKeyboard.h"
 #include "xcore/KeyLayout.h"
+#include "xcore/Nextcloud.h"
 #include "xcore/RichText.h"
 #include "xcore/Rtf.h"
 #include "xcore/TextBuffer.h"
@@ -2537,9 +2538,9 @@ static void testMenuBoxesAndIcons() {
   ui::setPlainUi(wasPlain);
 }
 
-// Sync / Save: its three cards, and the row to disconnect Google Drive, are all
-// on one page on the smallest screen held sideways, in either typeface, with
-// the button boxes or (by touch) without.
+// Sync / Save: the Sync now card, the Sync settings row and the two sharing
+// cards are all on one page on the smallest screen held sideways, in either
+// typeface, with the button boxes or (by touch) without, for either provider.
 static void testSyncPageFitsOnePage() {
   const bool wasPlain = ui::plainUi();
   const int wasFamily = fontFamily();
@@ -2548,19 +2549,19 @@ static void testSyncPageFitsOnePage() {
     setFontFamily(family);
     for (const Orientation o : {Orientation::Landscape, Orientation::LandscapeFlipped, Orientation::Portrait}) {
       for (const bool touch : {false, true}) {
-        for (const bool signedIn : {true, false}) {
+        for (const bool nextcloud : {false, true}) {
           std::vector<uint8_t> fb(Canvas::kBufferBytes, 0xFF);
           Canvas c(fb.data());
           c.setOrientation(o);
           c.clear();
           ui::Menu sync;
           sync.title = "Sync / Save";
-          sync.add("Sync now", {}, false, "Last synced: 12/03/26 10:02 PM\nWi-Fi: HomeNet");
+          sync.add("Sync now", {}, false,
+                   nextcloud ? "Nextcloud: last synced 12/03/26 10:02 PM\nWi-Fi: HomeNet"
+                             : "Last synced: 12/03/26 10:02 PM\nWi-Fi: HomeNet");
           sync.items.back().syncCard = true;
-          if (signedIn) {
-            sync.add("Disconnect Google Drive");
-            sync.items.back().stippleSelect = true;
-          }
+          sync.items.back().cardIcon = nextcloud ? ui::CardIcon::Nextcloud : ui::CardIcon::Drive;
+          sync.add("Sync settings", nextcloud ? "Nextcloud" : "Google Drive");
           sync.add("Share by hotspot", {}, false, "Wi-Fi: XType-2D90\nYour computer joins it");
           sync.items.back().syncCard = true;
           sync.items.back().cardIcon = ui::CardIcon::Hotspot;
@@ -4137,6 +4138,23 @@ static void testSyncCardMenu() {
     }
     CHECK(logoInk > 300);
 
+    // The Nextcloud card draws a cloud in the same box, not the Drive mark.
+    ui::Menu ncMenu;
+    ncMenu.title = "Sync / Save";
+    ncMenu.add("Sync now", {}, false, "Nextcloud: last synced 12/03/26 10:02 PM\nWi-Fi: HomeNet");
+    ncMenu.items.back().syncCard = true;
+    ncMenu.items.back().cardIcon = ui::CardIcon::Nextcloud;
+    c.clear();
+    const ui::MenuLayout ncLay = ncMenu.draw(c, /*reserveButtonBar=*/true, /*showBackChevron=*/true);
+    CHECK(ncLay.rows.size() == 1u && ncLay.rows[0].h == ml0.rows[0].h);
+    int cloudInk = 0;
+    for (int y = logoY; y < logoY + 48; ++y) {
+      for (int x = logoX; x < logoX + 48; ++x) {
+        if (isBlackLogical(x, y)) ++cloudInk;
+      }
+    }
+    CHECK(cloudInk > 350 && cloudInk < 1800 && cloudInk != logoInk);
+
     // Row 3 ("Wi-Fi: HomeNet") renders in the lower text band inside the white card.
     const int textX = boxX + 18 + 48 + 16;
     const int cardBottom = ml1.rows[0].y + ml1.rows[0].h;
@@ -4906,6 +4924,56 @@ static void testShareCards() {
   }
 }
 
+static void testNextcloud() {
+  using namespace xcore::nc;
+  std::string out;
+  CHECK(normalizeServer("  https://cloud.example.com/  ", &out) && out == "https://cloud.example.com");
+  CHECK(normalizeServer("HTTPS://Host/nextcloud///", &out) && out == "https://Host/nextcloud");
+  CHECK(normalizeServer("https://192.168.1.20:8443", &out) && out == "https://192.168.1.20:8443");
+  CHECK(!normalizeServer("http://cloud.example.com", &out));
+  CHECK(!normalizeServer("cloud.example.com", &out));
+  CHECK(!normalizeServer("https://", &out));
+  CHECK(!normalizeServer("https:///path", &out));
+  CHECK(!normalizeServer("https://user@host", &out));
+  CHECK(!normalizeServer("https://host/?a=1", &out));
+  CHECK(!normalizeServer("https://host/a b", &out));
+  CHECK(!normalizeServer("https://host/" + std::string(200, 'a'), &out));
+
+  CHECK(cleanUser(" alice ", &out) && out == "alice");
+  CHECK(cleanUser("first last", &out) && out == "first last");
+  CHECK(!cleanUser("", &out));
+  CHECK(!cleanUser("   ", &out));
+  CHECK(!cleanUser("a:b", &out));
+  CHECK(!cleanUser("a\nb", &out));
+  CHECK(!cleanUser(std::string(129, 'a'), &out));
+
+  CHECK(cleanCategory("", &out) && out == "XType");
+  CHECK(cleanCategory("   ", &out) && out == "XType");
+  CHECK(cleanCategory(" My Notes ", &out) && out == "My Notes");
+  CHECK(!cleanCategory("a/b", &out));
+  CHECK(!cleanCategory("a\\b", &out));
+  CHECK(!cleanCategory("..", &out));
+  CHECK(!cleanCategory(std::string(65, 'a'), &out));
+
+  CHECK(cleanPassword(" abcd-efgh \n", &out) && out == "abcd-efgh");
+  CHECK(cleanPassword("with space", &out) && out == "with space");
+  CHECK(!cleanPassword("   ", &out));
+  CHECK(!cleanPassword("ab\ncd", &out));
+  CHECK(!cleanPassword(std::string(257, 'a'), &out));
+
+  CHECK(apiBase("https://cloud.example.com") == "https://cloud.example.com/index.php/apps/notes/api/v1");
+  CHECK(basicAuth("alice", "secret") == "Basic YWxpY2U6c2VjcmV0");
+  CHECK(basicAuth("u", "p") == "Basic dTpw");
+  CHECK(basicAuth("a", "") == "Basic YTo=");
+
+  CHECK(jsonQuote("plain") == "\"plain\"");
+  CHECK(jsonQuote("a\"b\\c\n\t\x01\xC3\xA9") == "\"a\\\"b\\\\c\\n\\t\\u0001\xC3\xA9\"");
+  std::string escaped;
+  appendJsonEscaped(escaped, "one/two", 7);
+  CHECK(escaped == "one/two");
+  CHECK(jsonQuote(std::string("\0", 1)) == "\"\\u0000\"");
+}
+
 int main() {
   testUtf8();
   testFonts();
@@ -4943,6 +5011,7 @@ int main() {
   testDrivePlanner();
   testFileShare();
   testShareCards();
+  testNextcloud();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures ? 1 : 0;
 }

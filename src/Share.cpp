@@ -1,6 +1,7 @@
 #include "Share.h"
 
 #include <Arduino.h>
+#include <ArduinoJson.h>
 #include <DNSServer.h>
 #include <ESPmDNS.h>
 #include <SDCardManager.h>
@@ -12,8 +13,10 @@
 
 #include "Drive.h"
 #include "Net.h"
+#include "Nextcloud.h"
 #include "Storage.h"
 #include "xcore/FileShare.h"
+#include "xcore/Nextcloud.h"
 #include "xcore/Rtf.h"
 #include "xcore/TextBuffer.h"
 
@@ -93,6 +96,11 @@ void touch() {
 void reply(int code, const char* text) {
   g_server->sendHeader("Cache-Control", "no-store");
   g_server->send(code, kPlain, text);
+}
+
+void replyJson(int code, const String& json) {
+  g_server->sendHeader("Cache-Control", "no-store");
+  g_server->send(code, "application/json", json);
 }
 
 // The path a request names, if it is one the browser may use.
@@ -207,12 +215,15 @@ void handleDelete() {
     if (area != xs::Area::Card) return reply(400, "That cannot be deleted from here.");
     ok = SdMan.rmdir(path.c_str());
     if (!ok) return reply(409, "The folder is not empty. Delete what is in it first.");
-  } else if (area == xs::Area::Notes && endsWithNoCase(path, ".rtf")) {
+  } else if (area == xs::Area::Notes && (endsWithNoCase(path, ".rtf") || endsWithNoCase(path, ".md"))) {
     // Through the notes' own bookkeeping, as deleting it on the device does:
     // the menus forget it, and so do the sync records.
     const std::string note = xs::noteBaseName(xs::nameOf(path));
     ok = storage::deleteNote(note);
-    if (ok) drive::noteDeleted(note);
+    if (ok) {
+      drive::noteDeleted(note);
+      nextcloud::noteDeleted(note);
+    }
   } else {
     ok = SdMan.remove(path.c_str());
   }
@@ -261,7 +272,7 @@ void handleMove() {
     }
     const bool capitals = strcasecmp(newName.c_str(), oldName.c_str()) == 0;
     bool ok = false;
-    if (endsWithNoCase(oldName, ".rtf")) {
+    if (endsWithNoCase(oldName, ".rtf") || endsWithNoCase(oldName, ".md")) {
       // As renaming it on the device does: the menus and the sync records follow.
       const std::string was = xs::noteBaseName(oldName);
       const std::string now = xs::noteBaseName(newName);
@@ -276,7 +287,10 @@ void handleMove() {
       } else {
         ok = storage::renameNote(was, now);
       }
-      if (ok) drive::noteRenamed(was, now);
+      if (ok) {
+        drive::noteRenamed(was, now);
+        nextcloud::noteRenamed(was, now);
+      }
     } else {
       ok = renameOnCard(from, dest, capitals);
     }
@@ -561,6 +575,83 @@ void handlePing() {
   g_server->send(204, kPlain, "");
 }
 
+// The Nextcloud connection details for the Share page. The app password is
+// never sent back to the browser; `hasPassword` only says one is stored.
+String nextcloudStatus() {
+  const storage::NextcloudConfig cfg = storage::nextcloudConfig();
+  JsonDocument doc;
+  doc["url"] = cfg.url;
+  doc["user"] = cfg.user;
+  doc["category"] = cfg.category;
+  doc["hasPassword"] = !storage::loadNextcloudPassword().empty();
+  doc["connected"] = nextcloud::configured();
+  doc["lastSync"] = nextcloud::lastSyncedAt();
+  String out;
+  serializeJson(doc, out);
+  return out;
+}
+
+void handleNextcloudGet() {
+  touch();
+  replyJson(200, nextcloudStatus());
+}
+
+// Saves the form. This only writes the card/NVS: it does not contact
+// Nextcloud or upload anything. A sync starts only from the device's Sync now
+// or a note's Save / Sync.
+void handleNextcloudSave() {
+  touch();
+  if (!g_server->hasArg("plain")) return reply(400, "No details arrived.");
+  JsonDocument doc;
+  if (deserializeJson(doc, g_server->arg("plain"))) return reply(400, "The details could not be read.");
+  std::string url;
+  std::string user;
+  std::string category;
+  std::string password;
+  if (!xcore::nc::normalizeServer(doc["url"] | "", &url)) {
+    return reply(400, "Enter the full server address starting with https:// (for example https://cloud.example.com).");
+  }
+  if (!xcore::nc::cleanUser(doc["user"] | "", &user)) {
+    return reply(400, "Enter your Nextcloud user name. It cannot be empty or contain a colon.");
+  }
+  if (!xcore::nc::cleanCategory(doc["category"] | "", &category)) {
+    return reply(400, "The category must be one folder name without a slash, at most 64 characters.");
+  }
+  const std::string given = doc["password"] | "";
+  if (!given.empty()) {
+    if (!xcore::nc::cleanPassword(given, &password)) {
+      return reply(400, "That app password is not valid. Paste it again from Nextcloud.");
+    }
+  } else {
+    password = storage::loadNextcloudPassword();
+    if (!xcore::nc::cleanPassword(password, &password)) return reply(400, "Enter the Nextcloud app password.");
+  }
+  // A different server, user or category means the recorded Nextcloud note
+  // ids belong somewhere else. A new password for the same account keeps them.
+  const storage::NextcloudConfig before = storage::nextcloudConfig();
+  std::string beforeUrl;
+  std::string beforeUser;
+  std::string beforeCategory;
+  const bool sameAccount = xcore::nc::normalizeServer(before.url, &beforeUrl) &&
+                           xcore::nc::cleanUser(before.user, &beforeUser) &&
+                           xcore::nc::cleanCategory(before.category, &beforeCategory) && beforeUrl == url &&
+                           beforeUser == user && beforeCategory == category;
+  if (!storage::saveNextcloudConfig(url, user, category)) {
+    return reply(500, "Could not write /XType/config.json on the SD card.");
+  }
+  storage::saveNextcloudPassword(password);
+  if (!sameAccount) nextcloud::signOut();
+  if (!storage::setSyncService("nextcloud")) return reply(500, "Could not save the selected sync service on the SD card.");
+  replyJson(200, nextcloudStatus());
+}
+
+void handleNextcloudForget() {
+  touch();
+  storage::saveNextcloudPassword("");
+  nextcloud::signOut();
+  replyJson(200, nextcloudStatus());
+}
+
 // Called once the whole upload request has been read.
 void handleUploadDone() {
   touch();
@@ -611,6 +702,9 @@ bool startServer(Session& out) {
   g_server->on("/api/move", HTTP_POST, handleMove);
   g_server->on("/api/note", HTTP_GET, handleNoteGet);
   g_server->on("/api/note", HTTP_POST, handleNoteSaveDone, handleNoteSaveData);
+  g_server->on("/api/nextcloud", HTTP_GET, handleNextcloudGet);
+  g_server->on("/api/nextcloud", HTTP_POST, handleNextcloudSave);
+  g_server->on("/api/nextcloud/forget", HTTP_POST, handleNextcloudForget);
   g_server->on("/api/ping", HTTP_GET, handlePing);
   g_server->on("/api/upload", HTTP_POST, handleUploadDone, handleUploadData);
   g_server->onNotFound(handleOther);

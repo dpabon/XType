@@ -3,8 +3,9 @@
 XType backs notes up to a folder named **XType** in your Google Drive.
 Official firmware builds installed from the Web Flasher
 (<https://xtype.aboutrussell.com/>) already have Google Drive OAuth built in—just
-connect Wi-Fi on the device, choose **Sync / Save**, scan the QR code with your
-phone, and enter the code it shows.
+connect Wi-Fi on the device, choose **Sync / Save → Sync settings** and select
+Google Drive if it is not already active, then choose **Sync now**, scan the QR
+code with your phone, and enter the code it shows.
 
 The steps below are only needed if you compile XType from source yourself
 without built-in OAuth credentials or want to override them with your own
@@ -82,8 +83,9 @@ weekly sign-in expiry comes round.
 
 ## Using a different Google account
 
-On the home screen choose **Sync / Save**, then **Disconnect Google Drive**.
-XType forgets the sign-in and which Drive folder and files your notes went to.
+On the home screen choose **Sync / Save → Sync settings**, then **Disconnect
+Google Drive**. XType forgets the sign-in and which Drive folder and files your
+notes went to.
 The next **Sync now** shows the sign-in code again; sign in with whichever
 Google account you want. Every note is then uploaded to that account's `XType`
 folder. The files already in the first account's Drive are not touched.

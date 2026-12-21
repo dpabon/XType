@@ -61,6 +61,21 @@ Response request(const char* method, const String& url, const String& bearer, co
 // Same, with the body streamed from an open file (`size` bytes from its current position).
 Response upload(const char* method, const String& url, const String& bearer, const char* contentType, FsFile& file,
                 size_t size);
+
+// A call with an Authorization header of the caller's choosing (for example
+// Basic auth), an optional body held in RAM or streamed from a file, and a
+// 2xx response streamed into an open file instead of collected in RAM. Used
+// for Nextcloud, whose create/update replies repeat the whole note.
+struct SendOptions {
+  String authorization;        // full header value; empty sends no Authorization header
+  const char* contentType = nullptr;
+  const String* body = nullptr;  // RAM body; when null, `upload` or no body is used
+  FsFile* upload = nullptr;      // body streamed from a file
+  size_t uploadSize = 0;
+  FsFile* saveTo = nullptr;      // 2xx response body is written here (from the current position)
+  bool retry = true;             // one retry on a transport error (not with saveTo)
+};
+Response send(const char* method, const String& url, const SendOptions& opt);
 // Drops the kept-alive connection.
 void closeConnections();
 

@@ -1,0 +1,108 @@
+# Syncing notes with Nextcloud Notes
+
+XType can upload new and changed notes to one category in the
+[Nextcloud Notes](https://apps.nextcloud.com/apps/notes) app, using a Nextcloud
+**app password**. The connection is manual: XType joins Wi-Fi only for the
+duration of a sync you start, uploads, and switches Wi-Fi off again.
+
+## What it does
+
+- **One-way, device to Nextcloud.** Notes edited in Nextcloud are not brought
+  back to XType; the next upload from the device replaces that note's text in
+  Nextcloud.
+- **One category.** The default category is `XType`. Notes outside it are never
+  read or changed. If a note of the same title already exists in the category
+  on the first sync, XType adopts it rather than making a duplicate.
+- **Markdown in Nextcloud.** Markdown (`.md`) notes are uploaded as they are.
+  Rich Text (`.rtf`) notes are converted to Markdown while they are uploaded.
+  Headings, bold, italic, underline, inline code, lists, quotes and horizontal
+  rules come through; formatting XType itself cannot hold is not added.
+- **Renames and deletes.** Renaming a note on XType renames its Nextcloud note
+  on the next sync. Deleting a note on XType removes only the device copy; the
+  Nextcloud note stays there. A new note later given that same name is uploaded
+  as a new Nextcloud note, so it does not overwrite the copy that was left.
+- **Notes up to 48 KB**, the same limit as the editor.
+- **Nothing runs in the background.** No timer, autosave, boot or sleep starts a
+  sync. Only **Sync now** under **Sync / Save**, or **Save / Sync** inside a
+  note, does.
+
+## Before you start
+
+You need:
+
+1. A Nextcloud account with the **Notes** app installed and enabled.
+2. The base address of your Nextcloud over **HTTPS**, for example
+   `https://cloud.example.com` or `https://example.com/nextcloud`. The server's
+   certificate must be trusted by the device (for example Let's Encrypt).
+   Self-signed certificates are not supported.
+3. A Nextcloud **app password**:
+   - In Nextcloud, open **Settings → Security → Devices & sessions**.
+   - Under **Create new app password**, enter a name such as `XType` and create
+     it.
+   - Copy the generated password. It is shown only once. Use this app password,
+     not your normal account password.
+
+## Enter the details on XType
+
+The setup form is part of the Share page, so the browser must be able to reach
+the device while sharing:
+
+1. On XType open **Sync / Save**.
+2. Choose **Share by hotspot** (the device makes its own Wi-Fi network; no
+   internet is needed) or **Share over Wi-Fi** (the device joins a saved
+   network). Join the hotspot or open the address shown on the device.
+3. In the browser page, open the **Nextcloud** tab.
+4. Enter:
+   - **Server address**: the base address, beginning with `https://`.
+   - **User name**: your Nextcloud user name.
+   - **App password**: the password from the step above.
+   - **Category**: optional; defaults to `XType`. Use a single folder name
+     without a slash.
+5. Press **Save**. The details are stored on the device. Nothing is uploaded
+   yet, and saving does not contact Nextcloud. Saving also selects Nextcloud as
+   the sync service.
+6. Stop the sharing screen (any button or tap).
+
+The app password is kept in the device's internal NVS storage and is never sent
+back to the browser. The server address, user name and category are in
+`/XType/config.json`.
+
+## Sync
+
+1. Make sure a Wi-Fi network is saved on XType (**Wi-Fi → Find a network**) and
+   that the device can reach your Nextcloud server over HTTPS.
+2. Open **Sync / Save** and press **Sync now**. From an open note, **Note
+   settings → Save / Sync** starts the same sync.
+3. XType saves the open note, disconnects Bluetooth, joins Wi-Fi, checks the
+   time, uploads notes that are new or changed, and shows a result.
+4. Wi-Fi is switched off and Bluetooth is restored when the sync finishes,
+   fails, or is cancelled. Nothing stays connected afterwards.
+
+If Google Drive is also set up, **Sync settings** on the Sync / Save screen
+chooses which service **Sync now** and **Save / Sync** use.
+
+The first sync with a new server, user or category uploads every note. Later
+syncs skip notes whose bytes on the card have not changed. The sync record is
+kept in `/XType/nextcloud.json`; it holds Nextcloud note ids, text checksums and
+times, never the app password.
+
+## Forget the password
+
+Open **Sync / Save → Sync settings → Forget Nextcloud password**. This removes
+the app password from the device and clears the Nextcloud sync records. Notes
+already in Nextcloud stay there. To stop access from the server side as well,
+delete the `XType` app password in Nextcloud under **Settings → Security →
+Devices & sessions**.
+
+## Troubleshooting
+
+| Message on the device | What to check |
+| --- | --- |
+| *Nextcloud refused the app password* | Re-enter the user name and a newly created app password on the Share page. |
+| *Nextcloud Notes not found* | Install and enable the Notes app. Check that the server address is the base address of Nextcloud, not a page inside it. |
+| *Nextcloud refused the request* | Use one category folder name without a slash. |
+| *Secure connection blocked* | The certificate must be publicly trusted and the clock right. Captive Wi-Fi login pages can also cause this; try a phone hotspot. |
+| *Can't reach Nextcloud* | The device must be able to reach the server from the saved Wi-Fi network. A home server needs a reachable address and port. |
+| *Nextcloud storage is full* | Free up space in Nextcloud, then sync again. |
+| *Nextcloud note is locked* | Close the note in Nextcloud or another client, then sync again. |
+| Nothing happens after Save | Saving only stores the details. Start the sync from the device with **Sync now** or **Save / Sync**. |

@@ -9,6 +9,7 @@
 
 #include "Drive.h"
 #include "Hw.h"
+#include "Nextcloud.h"
 #include "Storage.h"
 #include "xcore/Editor.h"
 #include "xcore/HidKeyboard.h"
@@ -52,6 +53,7 @@ class App : private drive::Ui {
   void wifiSwitch(const storage::WifiCredential& cred);
   bool syncNow();
   void syncMenu();
+  void syncSettings();
   // The card's notes and books in a browser, over the device's own hotspot or
   // a Wi-Fi network it joins (Share.h). Returns when sharing has stopped.
   void shareFiles(bool hotspot);
@@ -150,4 +152,7 @@ class App : private drive::Ui {
 
   std::string suspendedName_;
   uint32_t suspendedCursor_ = 0;
+  // Shown in progress screens and as the default failure title while a sync
+  // runs: the selected provider's name.
+  std::string syncTitle_ = "Google Drive";
 };

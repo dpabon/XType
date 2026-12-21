@@ -4,30 +4,19 @@
 #include <cstdint>
 #include <string>
 
+#include "Sync.h"
+
 namespace drive {
 
-// Callbacks from the sync run into the UI.
-struct Ui {
-  virtual ~Ui() = default;
-  // One-line progress ("Uploading 3 of 12: Chapter one").
-  virtual void status(const char* line) = 0;
+// Progress and cancellation come from syncapi::Ui; Google adds the device-flow
+// sign-in screen.
+struct Ui : syncapi::Ui {
   // Show the sign-in screen: a QR code for `url` and the code to type there.
   virtual void showSignIn(const char* url, const char* userCode) = 0;
-  // Polled during waits; true aborts the sync.
-  virtual bool cancelled() = 0;
 };
 
-enum class FailureKind { None, Cancelled, Network, Wifi, Auth, Config, Storage, Server };
-
-struct Result {
-  bool ok = false;
-  int uploaded = 0;
-  int unchanged = 0;
-  int failed = 0;
-  FailureKind failureKind = FailureKind::None;
-  std::string title;    // short screen title on failure (empty uses default)
-  std::string message;  // what to tell the user (always set)
-};
+using FailureKind = syncapi::FailureKind;
+using Result = syncapi::Result;
 
 // True if /XType/config.json holds a client id and secret.
 bool configured();

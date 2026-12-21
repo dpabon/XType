@@ -131,17 +131,55 @@ function makeEnv(hash = "", storage = undefined) {
   const saved = [];
   const fail = { save: null };
   const windowEvents = {};
+  const nextcloud = { url: "", user: "", category: "XType", hasPassword: false, connected: false, lastSync: 0 };
+  const nextcloudPosted = [];
   const env = {
     document,
     location: { hash },
     calls,
     answers,
+    nextcloud,
+    nextcloudPosted,
     confirm: () => answers.confirm,
     prompt: () => answers.prompt,
     fetch: (url, opts = {}) => {
       const method = opts.method || "GET";
       calls.push(`${method} ${decodeURIComponent(url)}`);
       const u = new URL(url, "http://device");
+      if (u.pathname === "/api/nextcloud" && method === "GET") {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ ...nextcloud }),
+          text: () => Promise.resolve(JSON.stringify(nextcloud)),
+        });
+      }
+      if (u.pathname === "/api/nextcloud" && method === "POST") {
+        const sent = JSON.parse(opts.body);
+        nextcloudPosted.push(sent);
+        nextcloud.url = sent.url.replace(/\/+$/, "");
+        nextcloud.user = sent.user;
+        nextcloud.category = sent.category || "XType";
+        if (sent.password) nextcloud.hasPassword = true;
+        nextcloud.connected = nextcloud.hasPassword && nextcloud.url.startsWith("https://");
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ ...nextcloud }),
+          text: () => Promise.resolve(JSON.stringify(nextcloud)),
+        });
+      }
+      if (u.pathname === "/api/nextcloud/forget" && method === "POST") {
+        nextcloud.hasPassword = false;
+        nextcloud.connected = false;
+        nextcloud.lastSync = 0;
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ ...nextcloud }),
+          text: () => Promise.resolve(JSON.stringify(nextcloud)),
+        });
+      }
       if (u.pathname === "/api/list") {
         const entries = card[u.searchParams.get("dir")];
         return Promise.resolve({
@@ -203,7 +241,8 @@ const button = (li, label) => li.all().find((c) => c.attrs["aria-label"] === lab
 const rowOf = (env, name) => rows(env).find((li) => li.children[0].textContent.startsWith(name));
 
 test("the page's script and its drawings are all there", () => {
-  for (const id of ["tn", "tc", "up", "mk", "pick", "mv", "mvt", "mvgo", "mvno", "where", "hint", "msg", "list"]) {
+  for (const id of ["tn", "tc", "tnc", "up", "mk", "pick", "mv", "mvt", "mvgo", "mvno", "where", "hint", "msg", "list",
+    "nc", "nc-url", "nc-user", "nc-pass", "nc-pw", "nc-cat", "nc-save", "nc-clear", "nc-state"]) {
     assert.ok(page.includes(`id="${id}"`), `missing #${id}`);
   }
   for (const id of ["i-dl", "i-rn", "i-mv", "i-rm"]) assert.ok(page.includes(`<template id="${id}">`), `missing ${id}`);
@@ -536,6 +575,62 @@ test("the formatting buttons are there, named, and keep the selection", async ()
   bar[4].onclick();
   bar[8].onclick();
   assert.deepEqual(env.document.commands, [["bold", false, undefined], ["formatBlock", false, "<h1>"], ["insertUnorderedList", false, undefined]]);
+});
+
+test("Nextcloud settings: saved on the device, never sent back, and saving does not sync", async () => {
+  const env = makeEnv();
+  await settle();
+  const ids = env.document.ids;
+  assert.equal(ids.nc.hidden, true);
+  ids.tnc.click();
+  await settle();
+  assert.equal(ids.nc.hidden, false);
+  assert.equal(ids.list.hidden, true);
+  assert.equal(env.calls.at(-1), "GET /api/nextcloud");
+  assert.equal(ids["nc-pass"].value, "", "the password is never put on the page");
+  assert.equal(ids["nc-clear"].hidden, true);
+
+  ids["nc-url"].value = "https://cloud.example.com/";
+  ids["nc-user"].value = "alice";
+  ids["nc-pass"].value = "abcd-efgh-ijkl";
+  ids["nc-cat"].value = "";
+  ids["nc-save"].click();
+  await settle();
+  await settle();
+  assert.equal(env.calls.at(-1), "POST /api/nextcloud");
+  assert.deepEqual(env.nextcloudPosted, [
+    { url: "https://cloud.example.com/", user: "alice", category: "", password: "abcd-efgh-ijkl" },
+  ]);
+  assert.equal(ids["nc-pass"].value, "", "the password is cleared from the field once saved");
+  assert.equal(ids["nc-clear"].hidden, false);
+  assert.match(ids["nc-state"].textContent, /Connected as alice/);
+  assert.match(ids.msg.textContent, /Nothing was uploaded/);
+  // Only the setup endpoints were used: nothing consults or triggers a sync.
+  assert.ok(env.calls.slice(1).every((c) => c === "GET /api/nextcloud" || c === "POST /api/nextcloud"));
+  assert.equal(env.document.ids.nc.hidden, false);
+
+  // Saving again with the password empty keeps the one already stored.
+  ids["nc-user"].value = "alice2";
+  ids["nc-save"].click();
+  await settle();
+  await settle();
+  assert.equal(env.nextcloudPosted.at(-1).password, "");
+  assert.equal(env.nextcloud.hasPassword, true);
+  assert.equal(ids["nc-pass"].value, "");
+
+  env.answers.confirm = false;
+  const before = env.calls.length;
+  ids["nc-clear"].click();
+  await settle();
+  assert.equal(env.calls.length, before, "forgetting asks first");
+  env.answers.confirm = true;
+  ids["nc-clear"].click();
+  await settle();
+  await settle();
+  assert.equal(env.calls.at(-1), "POST /api/nextcloud/forget");
+  assert.equal(env.nextcloud.hasPassword, false);
+  assert.equal(ids["nc-clear"].hidden, true);
+  assert.match(ids["nc-state"].textContent, /Not set up/);
 });
 
 test("serif or sans-serif: how the note is shown, kept by the browser, and nothing to save", async () => {
