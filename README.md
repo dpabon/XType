@@ -44,10 +44,10 @@ This fork includes a prebuilt **Xteink X3** image, [`dist/XType-x3.bin`](dist/XT
 - **UI diagnostics:** the pairing and keyboard-switch screens show the failure reason when a connection attempt fails.
 - **Existing XType BLE behavior preserved:** report/answer/scan taps, liveness `requestInputReport()`, raw-button edge tracking, and the keyboard repeat guard are unchanged.
 
-The prebuilt image is for **Xteink X3 only** (ESP32-C3, 792×528) and was built from this fork's current source with `pio run -e x3`. It reports **Settings → About → Firmware: `XType v2026.12.19-14-gf9ef4da`**. The Keychron V1 Ultra 8K pairing fixes were verified on an X3 with an earlier build; this image also includes the About screen, Nextcloud Notes two-way sync, and the Conflicts screen, which have not yet been tested on physical hardware. SHA-256:
+The prebuilt image is for **Xteink X3 only** (ESP32-C3, 792×528) and was built from this fork's current source with `pio run -e x3`. It reports **Settings → About → Firmware: `XType v2026.12.19-16-g0ed9547`**. The Keychron V1 Ultra 8K pairing fixes were verified on an X3 with an earlier build; this image also includes the About screen, Nextcloud Notes two-way sync, and the Conflicts screen, which have not yet been tested on physical hardware. SHA-256:
 
 ```text
-07a087508bfed116fafa3d09ab5720a054061a4b43792143b90892fb1f92794f
+57102ee478ceac1706b987d8b43a0120bc29c07a1bac116a21cdcb8083510ef0
 ```
 
 ## Status
@@ -123,7 +123,7 @@ bootloaders, and partition tables) with per-file instructions and SHA-256 checks
 
 You can use the official Web Flasher with this repo's Keychron build as a **local XType firmware** override. The page still supplies the bootloader and partition table (and the official patched CrossPoint image when Dual Boot is selected).
 
-1. Download [`dist/XType-x3.bin` from this repo](https://raw.githubusercontent.com/dpabon/XType/main/dist/XType-x3.bin) and optionally verify its SHA-256 against the value above.
+1. Download [`dist/XType-x3.bin` from this branch](dist/XType-x3.bin) and optionally verify its SHA-256 against the value above.
 2. Open **[https://xtype.aboutrussell.com/](https://xtype.aboutrussell.com/)** in desktop Chrome, Edge, Brave, or Opera.
 3. Plug the Xteink X3 in over USB and wake it, then click **Connect via USB**. Before the first flash, expand **More tools** and save a **16 MB flash backup**.
 4. Select **Xteink X3** and choose **Dual Boot: XType + CrossPoint** (recommended) or **XType Only**.
