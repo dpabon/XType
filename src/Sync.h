@@ -2,6 +2,8 @@
 // summary of the run. (The sign-in callback is Google's alone; see Drive.h.)
 #pragma once
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace syncapi {
 
@@ -19,11 +21,18 @@ enum class FailureKind { None, Cancelled, Network, Wifi, Auth, Config, Storage, 
 struct Result {
   bool ok = false;
   int uploaded = 0;
+  int downloaded = 0;
+  int deleted = 0;
   int unchanged = 0;
+  int conflicts = 0;
   int failed = 0;
   FailureKind failureKind = FailureKind::None;
-  std::string title;    // short screen title on failure (empty uses default)
+  std::string title;    // screen title (empty uses the default for the outcome)
   std::string message;  // what to tell the user (always set)
+  // Local note changes made by the run, so the app can follow the note that
+  // was open and the recent list.
+  std::vector<std::pair<std::string, std::string>> renamed;  // old name -> new name
+  std::vector<std::string> removed;                            // local notes deleted
 };
 
 }  // namespace sync

@@ -6,7 +6,7 @@ This fork of XType adds:
 
 - **Keychron V1 Ultra 8K BLE pairing:** fixes for pairing and typing on the **Keychron V1 Ultra 8K** over its stock Bluetooth LE HID mode, including Secure Connections passkey pairing, Just Works fallback, robust security handling, Keychron report decoding, and UI diagnostics. See [Keychron V1 Ultra 8K pairing details](#keychron-v1-ultra-8k-pairing-details).
 - **About screen and build stamp:** **Settings → About** shows the device profile, firmware version, build commit/time, chip, flash size, SD card usage, display controller, resolution, touch/frontlight/RTC/IMU presence, and MAC address; `xt version` reports the same firmware/build info over the USB serial console.
-- **Nextcloud Notes backup:** one-way, on-demand upload of new and changed notes to a Nextcloud Notes category using an app password over HTTPS. See [Nextcloud Notes](#nextcloud-notes).
+- **Nextcloud Notes sync:** on-demand two-way sync with a Nextcloud Notes category using an app password over HTTPS, including a Conflicts screen for notes changed on both sides. See [Nextcloud Notes](#nextcloud-notes).
 - **Prebuilt X3 image:** [`dist/XType-x3.bin`](dist/XType-x3.bin), built from this fork with the Keychron pairing fixes, About screen, and Nextcloud Notes backup.
 
 The rest of this README describes XType itself.
@@ -547,17 +547,25 @@ note at the cursor.
 
 ### Nextcloud Notes
 
-XType can upload new and changed notes to one category (default `XType`) in a
-Nextcloud account with the Notes app installed. It is one-way, device to
-Nextcloud, and uses a Nextcloud **app password** over HTTPS. Renaming a note
-updates its Nextcloud title on the next sync; deleting it on the device leaves
-the Nextcloud note in place. Markdown notes upload as they are, and Rich Text
-notes are converted to Markdown while uploading.
+XType can sync notes both ways with one category (default `XType`) in a
+Nextcloud account with the Notes app installed, using a Nextcloud **app
+password** over HTTPS. New and changed notes upload from XType, and new and
+changed notes in Nextcloud download to XType. Uploads carry the last-seen ETag
+(`If-Match`), so a note changed on both sides is never overwritten silently.
 
-The connection is strictly manual and used only for the sync: **Sync now** or a
-note's **Save / Sync** saves the note, joins Wi-Fi, uploads, and turns Wi-Fi off
-again when it finishes, fails or is cancelled. Saving settings never contact
-Nextcloud, and no timer or background task starts a sync.
+A note changed on both sides, or deleted on one side and edited on the other,
+is left untouched and listed under **Sync / Save → Sync settings → Conflicts**.
+There each note can take the XType version, take the Nextcloud version, or keep
+both. Existing Rich Text notes stay `.rtf` by importing the downloaded Markdown;
+Markdown notes stay `.md`; notes that exist only in Nextcloud are saved as
+`.md`. Renames and deletions sync both ways, unless the other side also changed
+the note, in which case it becomes a conflict.
+
+The connection is strictly manual and used only for a sync or a conflict
+resolution: **Sync now**, a note's **Save / Sync**, or a resolution in
+**Conflicts** saves the note, joins Wi-Fi, transfers changes, and turns Wi-Fi
+off again when it finishes, fails or is cancelled. Saving settings never
+contact Nextcloud, and no timer or background task starts a sync.
 
 Enter the server address, user name, app password and category on the browser
 page while **Share by hotspot** or **Share over Wi-Fi** is showing: open the
@@ -655,10 +663,11 @@ so a button press stops sharing once that file is through.
   and Eastern European languages (Latin-1, Latin Extended-A, and the Romanian
   ș and ț) and typographic punctuation; a keyboard layout types those. Other
   scripts show as boxes (and are preserved in the file).
-- **Sync** is one-way, device to Google Drive or Nextcloud Notes, and runs only
-  when started by hand. Notes uploaded to Nextcloud are Markdown and are at
-  most 48 KB; edits made in Nextcloud are overwritten by the next upload of
-  that note.
+- **Sync** runs only when started by hand. Google Drive is one-way, device to
+  Drive. Nextcloud Notes is two-way inside one category; conflicting notes are
+  stopped for resolution on the device rather than merged. Nextcloud notes are
+  Markdown and at most 48 KB; larger downloaded notes are reported and left
+  alone.
 - **Files**: notes are Rich Text (`.rtf`). In other apps a list item appears
   as its bullet or number, a tab, and the text, rather than as that app's own
   list. Fonts and sizes other than XType's headings, colours, tables and
@@ -727,9 +736,9 @@ so a button press stops sharing once that file is through.
   and heading sizes back correctly.
 - A Google Drive sync from this build (the first one uploads every note again
   as a `.rtf` file).
-- Nextcloud Notes sync on a physical device: the app-password form, first
-  upload, changed-note and rename uploads, large notes, and turning Wi-Fi off
-  again are covered by compilation and host tests but have not yet been run
+- Nextcloud Notes two-way sync on a physical device: uploads, downloads,
+  format preservation, deletion propagation, `If-Match` conflicts, and the
+  Conflicts screen are covered by compilation but have not yet been run
   against a live Nextcloud server on the device.
 - The touch Copy and Cut buttons, and the "No keyboard" pill in portrait: drawn
   and covered by host tests, not pressed on the device by the author.

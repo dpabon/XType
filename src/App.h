@@ -52,8 +52,12 @@ class App : private drive::Ui {
   void wifiSetup();
   void wifiSwitch(const storage::WifiCredential& cred);
   bool syncNow();
+  // Shared Wi-Fi/BLE transaction for Sync now and for resolving one conflict.
+  // conflictNote is null for a normal sync.
+  bool runSync(const std::string* conflictNote, nextcloud::ConflictAction action);
   void syncMenu();
   void syncSettings();
+  void conflictsMenu();
   // The card's notes and books in a browser, over the device's own hotspot or
   // a Wi-Fi network it joins (Share.h). Returns when sharing has stopped.
   void shareFiles(bool hotspot);

@@ -1,30 +1,38 @@
 # Syncing notes with Nextcloud Notes
 
-XType can upload new and changed notes to one category in the
+XType can sync notes both ways with one category in the
 [Nextcloud Notes](https://apps.nextcloud.com/apps/notes) app, using a Nextcloud
 **app password**. The connection is manual: XType joins Wi-Fi only for the
-duration of a sync you start, uploads, and switches Wi-Fi off again.
+duration of a sync or conflict resolution you start, and switches Wi-Fi off
+again afterwards.
 
 ## What it does
 
-- **One-way, device to Nextcloud.** Notes edited in Nextcloud are not brought
-  back to XType; the next upload from the device replaces that note's text in
-  Nextcloud.
+- **Two-way sync.** New and changed notes on XType upload to Nextcloud; new and
+  changed notes in Nextcloud download to XType. Unchanged notes are skipped.
 - **One category.** The default category is `XType`. Notes outside it are never
-  read or changed. If a note of the same title already exists in the category
-  on the first sync, XType adopts it rather than making a duplicate.
-- **Markdown in Nextcloud.** Markdown (`.md`) notes are uploaded as they are.
-  Rich Text (`.rtf`) notes are converted to Markdown while they are uploaded.
-  Headings, bold, italic, underline, inline code, lists, quotes and horizontal
-  rules come through; formatting XType itself cannot hold is not added.
-- **Renames and deletes.** Renaming a note on XType renames its Nextcloud note
-  on the next sync. Deleting a note on XType removes only the device copy; the
-  Nextcloud note stays there. A new note later given that same name is uploaded
-  as a new Nextcloud note, so it does not overwrite the copy that was left.
-- **Notes up to 48 KB**, the same limit as the editor.
+  read or changed. A Nextcloud note moved to another category stops syncing and
+  is left on the device. A note with the same title on both sides is never
+  overwritten silently: it becomes a conflict.
+- **Conflicts are stopped, not merged.** If a note changed on both sides since
+  the last sync, or was deleted on one side and edited on the other, that note
+  is left untouched and reported. See [Conflicts](#conflicts).
+- **Markdown in Nextcloud, local format kept.** Rich Text (`.rtf`) notes stay
+  Rich Text on XType: Markdown downloaded from Nextcloud is converted back.
+  Markdown (`.md`) notes stay Markdown, and notes that exist only in Nextcloud
+  are created as `.md`. Headings, bold, italic, underline, inline code, lists,
+  quotes and horizontal rules come through; formatting XType itself cannot hold
+  is not added.
+- **Renames and deletions go both ways.** Renaming a note updates the other
+  side. Deleting a note on XType deletes its Nextcloud note, unless that note
+  was changed in Nextcloud in the meantime. Deleting a note in Nextcloud
+  deletes the local copy, unless it was changed on XType. Either mismatch is a
+  conflict.
+- **Notes up to 48 KB**, the same limit as the editor. A larger note from
+  Nextcloud is reported and left alone.
 - **Nothing runs in the background.** No timer, autosave, boot or sleep starts a
-  sync. Only **Sync now** under **Sync / Save**, or **Save / Sync** inside a
-  note, does.
+  sync. Only **Sync now** under **Sync / Save**, **Save / Sync** inside a note,
+  or resolving a conflict does.
 
 ## Before you start
 
@@ -74,17 +82,54 @@ back to the browser. The server address, user name and category are in
 2. Open **Sync / Save** and press **Sync now**. From an open note, **Note
    settings → Save / Sync** starts the same sync.
 3. XType saves the open note, disconnects Bluetooth, joins Wi-Fi, checks the
-   time, uploads notes that are new or changed, and shows a result.
+   time, uploads, downloads and deletes notes as needed, and shows a result.
 4. Wi-Fi is switched off and Bluetooth is restored when the sync finishes,
    fails, or is cancelled. Nothing stays connected afterwards.
 
 If Google Drive is also set up, **Sync settings** on the Sync / Save screen
 chooses which service **Sync now** and **Save / Sync** use.
 
-The first sync with a new server, user or category uploads every note. Later
-syncs skip notes whose bytes on the card have not changed. The sync record is
-kept in `/XType/nextcloud.json`; it holds Nextcloud note ids, text checksums and
-times, never the app password.
+The first sync with a new server, user or category uploads every local note
+and downloads every note in the category. Later syncs compare each note with
+the state agreed at its last sync: the local file's checksum and the
+Nextcloud ETag. Updates to Nextcloud carry `If-Match`, so a note changed there
+while XType was uploading becomes a conflict instead of being overwritten. The
+sync record is kept in `/XType/nextcloud.json`; it holds Nextcloud note ids,
+ETags, text checksums and times, never the app password.
+
+## Conflicts
+
+When a note cannot be synced safely, XType leaves both copies as they are and
+adds the note to **Sync settings → Conflicts**. The sync result says how many
+notes need attention and which ones.
+
+Open **Sync settings → Conflicts** and choose a note to see why it stopped:
+
+- **Edited on both sides** — changed on XType and in Nextcloud since the last
+  sync.
+- **Deleted here, changed in Nextcloud** — deleted on XType, but Nextcloud has
+  a newer version.
+- **Changed here, deleted in Nextcloud** — edited on XType, but deleted in
+  Nextcloud.
+- **Title clash** — the Nextcloud title matches another local note.
+
+Then choose what to keep:
+
+- **Use XType version** — upload the local note, replacing the Nextcloud copy;
+  creates a new Nextcloud note if it was deleted there. If the local note is
+  gone, deletes the Nextcloud copy instead.
+- **Use Nextcloud version** — download and replace the local note, restoring it
+  if it was deleted locally; if the Nextcloud note is gone, deletes the local
+  copy instead.
+- **Keep both** — available when both copies exist. Saves the Nextcloud version
+  as a second local note (its name ends in `(Nextcloud)`), uploads the local
+  version to the original Nextcloud note, and leaves the second local note to
+  upload as a new Nextcloud note on the next sync.
+
+Resolving a conflict is a one-time network action, like a sync: XType joins
+Wi-Fi, makes the change, and turns Wi-Fi off again. If it fails, the conflict
+stays in the list and the device says why. A conflicted note is skipped by
+normal syncs until it is resolved.
 
 ## Limit access with a dedicated user
 

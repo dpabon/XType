@@ -3697,7 +3697,7 @@ void App::syncMenu() {
 // Saving Nextcloud credentials happens in the browser Share page and never
 // starts an upload.
 void App::syncSettings() {
-  enum class SettingsAction { Google, Nextcloud, DisconnectGoogle, ForgetNextcloud };
+  enum class SettingsAction { Google, Nextcloud, Conflicts, DisconnectGoogle, ForgetNextcloud };
   for (;;) {
     ui::Menu menu;
     menu.title = "Sync settings";
@@ -3708,6 +3708,11 @@ void App::syncSettings() {
     actions.push_back(SettingsAction::Google);
     menu.add("Nextcloud Notes", !googleActive && nextcloudReady ? "Active" : nextcloudReady ? "Use" : "Not set up");
     actions.push_back(SettingsAction::Nextcloud);
+    const size_t conflictCount = nextcloud::conflicts().size();
+    if (conflictCount > 0) {
+      menu.add("Conflicts", std::to_string(conflictCount) + (conflictCount == 1 ? " note" : " notes"));
+      actions.push_back(SettingsAction::Conflicts);
+    }
     if (drive::signedIn()) {
       menu.add("Disconnect Google Drive");
       menu.items.back().stippleSelect = true;
@@ -3740,6 +3745,9 @@ void App::syncSettings() {
           continue;
         }
         return;
+      case SettingsAction::Conflicts:
+        conflictsMenu();
+        continue;
       case SettingsAction::DisconnectGoogle: {
         ui::Menu confirm;
         confirm.title = "Disconnect Google Drive?";
@@ -3769,9 +3777,47 @@ void App::syncSettings() {
   }
 }
 
-bool App::syncNow() {
+// Notes stopped by a conflict: each stays untouched until the user chooses
+// which version to keep. A resolution is a one-time network run, like Sync now.
+void App::conflictsMenu() {
+  for (;;) {
+    const std::vector<nextcloud::ConflictInfo> list = nextcloud::conflicts();
+    if (list.empty()) {
+      message("Conflicts", "No notes need attention.");
+      return;
+    }
+    ui::Menu menu;
+    menu.title = "Conflicts";
+    for (const nextcloud::ConflictInfo& c : list) {
+      menu.add(c.name, {}, false, nextcloud::conflictReasonLabel(c.reason));
+    }
+    const int i = runMenu(menu, "Select", "These notes were left untouched. Choose one to resolve.");
+    if (i < 0 || i >= static_cast<int>(list.size())) return;
+    const nextcloud::ConflictInfo c = list[static_cast<size_t>(i)];
+
+    ui::Menu actions;
+    actions.title = c.name;
+    std::vector<nextcloud::ConflictAction> choices;
+    actions.add("Use XType version", {}, false, "Keep what is on XType and update Nextcloud.");
+    choices.push_back(nextcloud::ConflictAction::UseXType);
+    actions.add("Use Nextcloud version", {}, false, "Keep what is in Nextcloud and update XType.");
+    choices.push_back(nextcloud::ConflictAction::UseNextcloud);
+    const bool remoteMayExist = c.reason != "local_changed_remote_deleted";
+    if (c.localExists && remoteMayExist) {
+      actions.add("Keep both", {}, false, "Save the Nextcloud version as a second note, and upload the XType one.");
+      choices.push_back(nextcloud::ConflictAction::KeepBoth);
+    }
+    const int j = runMenu(actions, "Select", "This starts a one-time sync and turns Wi-Fi off afterwards.");
+    if (j < 0 || j >= static_cast<int>(choices.size())) continue;
+    runSync(&c.name, choices[static_cast<size_t>(j)]);
+  }
+}
+
+bool App::syncNow() { return runSync(nullptr, nextcloud::ConflictAction::UseXType); }
+
+bool App::runSync(const std::string* conflictNote, nextcloud::ConflictAction action) {
   hw::setPowerSaving(false);
-  const bool useNextcloud = nextcloudActive();
+  const bool useNextcloud = conflictNote != nullptr || nextcloudActive();
   syncTitle_ = useNextcloud ? "Nextcloud" : "Google Drive";
   if (useNextcloud) {
     if (!nextcloud::configured()) {
@@ -3806,7 +3852,9 @@ bool App::syncNow() {
     }
   };
   if (saved.empty()) {
-    return offerWifi("Wi-Fi is not set up", "Syncing needs your hotspot or home network.") ? syncNow() : false;
+    return offerWifi("Wi-Fi is not set up", "Syncing needs your hotspot or home network.")
+               ? runSync(conflictNote, action)
+               : false;
   }
 
   const bool restartBt = !hw::hasTouch() || keyboard::hasPairedDevices() || keyboard::running();
@@ -3913,7 +3961,11 @@ bool App::syncNow() {
                   "(clear any login screen on your phone), or switch to a phone hotspot under Wi-Fi.";
       }
     } else if (haveTime) {
-      result = useNextcloud ? nextcloud::sync(*this, use->ssid.c_str()) : drive::sync(*this, use->ssid.c_str());
+      if (conflictNote) {
+        result = nextcloud::resolveConflict(*this, *conflictNote, action, use->ssid.c_str());
+      } else {
+        result = useNextcloud ? nextcloud::sync(*this, use->ssid.c_str()) : drive::sync(*this, use->ssid.c_str());
+      }
       logHeap("sync: done");
       Serial.printf("[stack] loop task minimum free during sync: %u bytes\n",
                     static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
@@ -3922,14 +3974,49 @@ bool App::syncNow() {
 
   net::off();
   if (restartBt && !keyboard::begin()) Serial.println("[bt] Bluetooth failed to restart");
+
+  // Follow local renames and deletions the sync made, for the note that was
+  // open and the recent list, before reopening anything.
+  bool settingsChanged = false;
+  for (const auto& r : result.renamed) {
+    if (suspendedName_ == r.first) suspendedName_ = r.second;
+    for (std::string& recent : settings_.recent) {
+      if (recent == r.first) {
+        recent = r.second;
+        settingsChanged = true;
+      }
+    }
+    if (settings_.lastNote == r.first) {
+      settings_.lastNote = r.second;
+      settingsChanged = true;
+    }
+  }
+  for (const std::string& gone : result.removed) {
+    if (suspendedName_ == gone) suspendedName_.clear();
+    const size_t before = settings_.recent.size();
+    settings_.recent.erase(std::remove(settings_.recent.begin(), settings_.recent.end(), gone), settings_.recent.end());
+    if (settings_.recent.size() != before) settingsChanged = true;
+    if (settings_.lastNote == gone) {
+      settings_.lastNote.clear();
+      settingsChanged = true;
+    }
+  }
+  if (settingsChanged) storage::saveSettings(settings_);
+
   resumeNote();
   lastInputMs_ = millis();
   if (outOfRange) {
-    return offerWifi("No saved network in range", "Turn on your hotspot, or add this network.") ? syncNow() : false;
+    return offerWifi("No saved network in range", "Turn on your hotspot, or add this network.")
+               ? runSync(conflictNote, action)
+               : false;
   }
   const char* title = syncTitle_.c_str();
   if (failure.empty()) {
-    title = result.ok ? "Backup complete" : (result.title.empty() ? syncTitle_.c_str() : result.title.c_str());
+    if (!result.title.empty()) {
+      title = result.title.c_str();
+    } else {
+      title = result.ok ? "Backup complete" : syncTitle_.c_str();
+    }
   } else {
     title = failureTitle.empty() ? syncTitle_.c_str() : failureTitle.c_str();
   }

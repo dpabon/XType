@@ -4,6 +4,7 @@
 #include <ArduinoJson.h>
 #include <SDCardManager.h>
 
+#include <algorithm>
 #include <cstring>
 #include <strings.h>
 #include <vector>
@@ -22,8 +23,15 @@ namespace {
 constexpr const char* kJson = "application/json; charset=UTF-8";
 constexpr const char* kUploadTmp = "/XType/.nc-upload.tmp";
 constexpr const char* kReplyTmp = "/XType/.nc-reply.tmp";
+constexpr const char* kDownloadTmp = "/XType/.nc-download.tmp";
 // Same largest note the app opens: 48 KB.
 constexpr size_t kNoteCap = 48 * 1024;
+constexpr int kManifestVersion = 2;
+
+constexpr const char* kReasonBothChanged = "both_changed";
+constexpr const char* kReasonLocalDeleted = "local_deleted_remote_changed";
+constexpr const char* kReasonLocalChanged = "local_changed_remote_deleted";
+constexpr const char* kReasonTitleCollision = "title_collision";
 
 struct Config {
   std::string server;
@@ -45,16 +53,19 @@ struct ErrorInfo {
   std::string body;
 };
 
-struct Pending {
-  std::string name;
-  uint32_t crc = 0;
-  uint32_t size = 0;
-  uint32_t words = 0;
-};
-
 struct RemoteNote {
   uint32_t id = 0;
   std::string title;
+  std::string etag;
+  std::string category;
+};
+
+struct RemoteFull {
+  uint32_t id = 0;
+  std::string title;
+  std::string etag;
+  std::string category;
+  // The Markdown content is staged in kDownloadTmp, not kept in RAM.
 };
 
 struct UploadOutcome {
@@ -62,6 +73,26 @@ struct UploadOutcome {
   std::string etag;
   std::string title;
 };
+
+struct FileRecord {
+  bool present = false;
+  uint32_t id = 0;
+  std::string etag;
+  std::string title;
+  uint32_t crc = 0;
+  uint32_t size = 0;
+  uint32_t at = 0;
+  bool renamed = false;  // renamed locally since the last sync
+  bool paused = false;   // moved out of the synced category; left alone
+};
+
+struct DeleteRecord {
+  uint32_t id = 0;
+  std::string etag;
+  std::string title;
+};
+
+enum class UploadResult { Ok, NotFound, PreconditionFailed, Error };
 
 std::string connectedOn(const Session& s) {
   return s.wifiSsid.empty() ? std::string("Wi-Fi is connected") : "Connected to \"" + s.wifiSsid + "\"";
@@ -78,9 +109,9 @@ bool loadConfig(Config& cfg) {
   return true;
 }
 
-std::string enc(const std::string& value) {
-  return xcore::urlEncode(value);
-}
+std::string enc(const std::string& value) { return xcore::urlEncode(value); }
+
+bool sameName(const std::string& a, const std::string& b) { return strcasecmp(a.c_str(), b.c_str()) == 0; }
 
 ErrorInfo unexpectedReply() {
   return {syncapi::FailureKind::Network, "Unexpected reply from Nextcloud",
@@ -90,8 +121,14 @@ ErrorInfo unexpectedReply() {
 }
 
 ErrorInfo storageError(const std::string& what) {
-  return {syncapi::FailureKind::Storage, "Could not read note",
+  return {syncapi::FailureKind::Storage, "Could not use the SD card",
           "Could not " + what + " on the SD card.\n\nCheck that the card is seated properly and has free space."};
+}
+
+ErrorInfo tooLargeError(const std::string& name) {
+  return {syncapi::FailureKind::Storage, "Note too large for XType",
+          "\"" + name + "\" is larger than the 48 KB a note can hold on XType. It was left as it was; make it "
+          "smaller in Nextcloud and sync again."};
 }
 
 ErrorInfo describe(const Session& s, const net::Response& r) {
@@ -123,16 +160,16 @@ ErrorInfo describe(const Session& s, const net::Response& r) {
                                  "is reachable from this network or use a phone hotspot."};
       case net::ErrorKind::ConnectionLost:
         return {syncapi::FailureKind::Network, "Connection dropped",
-                "The connection to Nextcloud cut out mid-transfer.\n\nTry syncing again: notes already uploaded were "
-                "saved. If it keeps dropping, move closer to your router or switch networks."};
+                "The connection to Nextcloud cut out mid-transfer.\n\nTry syncing again: notes already transferred "
+                "were saved. If it keeps dropping, move closer to your router or switch networks."};
       case net::ErrorKind::Timeout:
         return {syncapi::FailureKind::Network, "Nextcloud timed out",
                 connectedOn(s) + ", but Nextcloud took too long to respond.\n\nTry again in a moment, move closer to "
                                  "your router, or switch to a faster network under Wi-Fi."};
       case net::ErrorKind::LowMemory:
         return {syncapi::FailureKind::Storage, "Low memory during sync",
-                "XType ran low on memory while opening a secure connection.\n\nTry sleeping and waking XType (hold "
-                "Power, then wake) and syncing again from the Home screen."};
+                "XType ran low on memory while opening a secure connection or reading a note.\n\nTry sleeping and "
+                "waking XType (hold Power, then wake) and syncing again from the Home screen."};
       case net::ErrorKind::None:
       case net::ErrorKind::Unknown:
         break;
@@ -150,9 +187,9 @@ ErrorInfo describe(const Session& s, const net::Response& r) {
   }
   if (r.status == 404) {
     return {syncapi::FailureKind::Config, "Nextcloud Notes not found",
-            "The server answered, but the Notes app was not found.\n\nInstall and enable the Notes app in Nextcloud, "
-            "and check that the server address on the Share page is the base address of your Nextcloud (for example "
-            "https://cloud.example.com)."};
+            "The server answered, but the Notes app or note was not found.\n\nInstall and enable the Notes app in "
+            "Nextcloud, and check that the server address on the Share page is the base address of your Nextcloud "
+            "(for example https://cloud.example.com)."};
   }
   if (r.status == 400) {
     return {syncapi::FailureKind::Config, "Nextcloud refused the request",
@@ -163,6 +200,11 @@ ErrorInfo describe(const Session& s, const net::Response& r) {
     return {syncapi::FailureKind::Server, "Nextcloud refused access",
             "Nextcloud did not allow this note to be changed.\n\nThe category or note may be read-only, or the app "
             "password may have been restricted. Check the Notes folder's permissions in Nextcloud."};
+  }
+  if (r.status == 412) {
+    return {syncapi::FailureKind::Server, "Note changed in Nextcloud",
+            "Nextcloud changed this note while XType was updating it. Nothing was overwritten. Sync again to see "
+            "both versions and keep the one you want."};
   }
   if (r.status == 423) {
     return {syncapi::FailureKind::Server, "Nextcloud note is locked",
@@ -215,6 +257,17 @@ bool saveManifest(JsonDocument& manifest) {
   return SdMan.replaceFile(tmp.c_str(), storage::kNextcloudSyncPath);
 }
 
+JsonObject ensureObject(JsonDocument& manifest, const char* key) {
+  if (!manifest[key].is<JsonObject>()) manifest[key].to<JsonObject>();
+  return manifest[key].as<JsonObject>();
+}
+
+void normalizeManifest(JsonDocument& manifest) {
+  ensureObject(manifest, "files");
+  ensureObject(manifest, "pendingDeletes");
+  ensureObject(manifest, "conflicts");
+}
+
 void loadManifest(JsonDocument& manifest) {
   SdMan.recoverWrittenFile(storage::kNextcloudSyncPath);
   FsFile f = SdMan.open(storage::kNextcloudSyncPath, O_RDONLY);
@@ -222,11 +275,13 @@ void loadManifest(JsonDocument& manifest) {
     if (deserializeJson(manifest, f)) manifest.clear();
     f.close();
   }
-  if (!manifest["files"].is<JsonObject>()) manifest["files"].to<JsonObject>();
+  normalizeManifest(manifest);
 }
 
 void clearManifestFiles(JsonDocument& manifest) {
   manifest["files"].to<JsonObject>();
+  manifest["pendingDeletes"].to<JsonObject>();
+  manifest["conflicts"].to<JsonObject>();
   manifest.remove("deleted");  // titles whose card copy was deleted are no longer guarded
   manifest["lastSyncAt"] = 0;
 }
@@ -234,9 +289,103 @@ void clearManifestFiles(JsonDocument& manifest) {
 void cleanupTemp() {
   SdMan.remove(kUploadTmp);
   SdMan.remove(kReplyTmp);
+  SdMan.remove(kDownloadTmp);
 }
 
-// Checksum, length and word count of a note file, in one pass.
+FileRecord readFileRecord(JsonDocument& manifest, const std::string& name) {
+  FileRecord r;
+  JsonVariantConst v = manifest["files"][name.c_str()];
+  if (!v.is<JsonObjectConst>()) return r;
+  r.present = true;
+  r.id = v["id"] | 0u;
+  r.etag = v["etag"] | "";
+  r.title = v["title"] | "";
+  r.crc = v["crc"] | 0u;
+  r.size = v["size"] | 0u;
+  r.at = v["at"] | 0u;
+  r.renamed = v["rename"] | false;
+  r.paused = v["paused"] | false;
+  return r;
+}
+
+void writeFileRecord(JsonDocument& manifest, const std::string& name, uint32_t id, const std::string& etag,
+                     const std::string& title, uint32_t crc, uint32_t size, uint32_t at) {
+  JsonObject entry = manifest["files"][name.c_str()].to<JsonObject>();
+  entry["id"] = id;
+  entry["etag"] = etag.c_str();
+  entry["title"] = title.c_str();
+  entry["crc"] = crc;
+  entry["size"] = size;
+  entry["at"] = at;
+}
+
+DeleteRecord readDeleteRecord(JsonDocument& manifest, const std::string& name) {
+  DeleteRecord r;
+  JsonVariantConst v = manifest["pendingDeletes"][name.c_str()];
+  r.id = v["id"] | 0u;
+  r.etag = v["etag"] | "";
+  r.title = v["title"] | "";
+  return r;
+}
+
+// Records a conflict. True if this is a new conflict (not one already known).
+bool addConflict(JsonDocument& manifest, const std::string& name, uint32_t id, const std::string& etag,
+                 const std::string& title, const char* reason) {
+  JsonObject conflicts = manifest["conflicts"].as<JsonObject>();
+  const bool fresh = conflicts[name.c_str()].isNull();
+  JsonObject c = conflicts[name.c_str()].to<JsonObject>();
+  c["id"] = id;
+  c["etag"] = etag.c_str();
+  c["title"] = title.c_str();
+  c["reason"] = reason;
+  return fresh;
+}
+
+bool hasConflict(JsonDocument& manifest, const std::string& name) {
+  return !manifest["conflicts"][name.c_str()].isNull();
+}
+
+bool manifestReserves(JsonDocument& manifest, const std::string& candidate, const std::string& except) {
+  for (const char* key : {"files", "pendingDeletes", "conflicts"}) {
+    for (JsonPair kv : manifest[key].as<JsonObject>()) {
+      const std::string other = kv.key().c_str();
+      if (!sameName(other, except) && sameName(other, candidate)) return true;
+    }
+  }
+  return false;
+}
+
+std::string sanitizedTitle(const std::string& remoteTitle) {
+  std::string name = xcore::sanitizeNoteName(remoteTitle);
+  if (name.empty()) name = "Nextcloud note";
+  return name;
+}
+
+std::string uniqueLocalName(JsonDocument& manifest, const std::string& title, const std::string& suffix,
+                            const std::string& except) {
+  std::string base = xcore::sanitizeNoteName(title + suffix);
+  if (base.empty()) base = xcore::sanitizeNoteName(std::string("Nextcloud note") + suffix);
+  auto freeName = [&](const std::string& candidate) {
+    return !storage::noteExists(candidate) && !manifestReserves(manifest, candidate, except);
+  };
+  if (freeName(base)) return base;
+  for (int n = 2; n < 1000; ++n) {
+    char tail[16];
+    snprintf(tail, sizeof(tail), " (%d)", n);
+    const size_t tailLen = strlen(tail);
+    std::string prefix = base;
+    if (prefix.size() + tailLen > xcore::kMaxNoteNameLen) {
+      prefix.resize(xcore::kMaxNoteNameLen - tailLen);
+      while (!prefix.empty() && prefix.back() == ' ') prefix.pop_back();
+    }
+    const std::string candidate = xcore::sanitizeNoteName(prefix + tail);
+    if (freeName(candidate)) return candidate;
+  }
+  return base;
+}
+
+// --- File helpers -----------------------------------------------------------------
+
 bool fileChecksum(const std::string& path, uint32_t& crc, uint32_t& size, uint32_t& words) {
   FsFile f = SdMan.open(path.c_str(), O_RDONLY);
   if (!f) return false;
@@ -258,31 +407,6 @@ bool fileChecksum(const std::string& path, uint32_t& crc, uint32_t& size, uint32
   return true;
 }
 
-// --- HTTP -------------------------------------------------------------------------
-
-net::Response apiCall(Session& s, const char* method, const String& url, FsFile* upload, size_t uploadSize,
-                      FsFile* saveTo) {
-  net::SendOptions opt;
-  opt.authorization = s.cfg.authorization.c_str();
-  if (upload && uploadSize > 0) opt.contentType = kJson;
-  opt.upload = upload;
-  opt.uploadSize = uploadSize;
-  opt.saveTo = saveTo;
-  opt.retry = false;  // an interrupted create must not make a second note
-  return net::send(method, url, opt);
-}
-
-bool readJsonFile(const char* path, JsonDocument& doc, JsonDocument* filter) {
-  FsFile f = SdMan.open(path, O_RDONLY);
-  if (!f) return false;
-  const DeserializationError err =
-      filter ? deserializeJson(doc, f, DeserializationOption::Filter(*filter)) : deserializeJson(doc, f);
-  f.close();
-  return !err;
-}
-
-// --- Upload payload ---------------------------------------------------------------
-
 struct WriteCtx {
   FsFile* file = nullptr;
   bool ok = true;
@@ -303,9 +427,9 @@ void writeEscaped(WriteCtx& ctx, const char* data, size_t len) {
 
 void markdownSink(void* p, const char* data, size_t len) { writeEscaped(*static_cast<WriteCtx*>(p), data, len); }
 
-// Writes the JSON body for creating or updating a note to kUploadTmp: the
-// title, category and the note as Markdown. Rich Text notes are converted
-// while writing; the result is streamed from the card, never held whole in RAM
+// Writes the JSON body for creating or updating a note to kUploadTmp: title,
+// category and the note as Markdown. Rich Text notes are converted while
+// writing, and the result is streamed from the card, never held whole in RAM
 // beside a TLS connection.
 bool buildPayload(const std::string& name, const Config& cfg, ErrorInfo& err) {
   SdMan.remove(kUploadTmp);
@@ -366,9 +490,110 @@ bool buildPayload(const std::string& name, const Config& cfg, ErrorInfo& err) {
   return true;
 }
 
+// Saves Markdown staged in kDownloadTmp. An existing note keeps its type (Rich
+// Text notes get the Markdown imported; Markdown notes keep it raw); a new note
+// is created as Markdown. Reading from the card keeps the staged JSON string
+// and the note buffer from being in RAM at the same time.
+bool applyRemoteDownload(const std::string& name, bool exists, bool asMarkdown, uint32_t& crc, uint32_t& size,
+                         uint32_t& words, ErrorInfo& err) {
+  FsFile in = SdMan.open(kDownloadTmp, O_RDONLY);
+  if (!in) {
+    err = storageError("read the downloaded note");
+    return false;
+  }
+  const size_t len = static_cast<size_t>(in.fileSize());
+  if (len > kNoteCap) {
+    in.close();
+    SdMan.remove(kDownloadTmp);
+    err = tooLargeError(name);
+    return false;
+  }
+  xcore::TextBuffer buf;
+  buf.allocate(xcore::TextBuffer::kMaxCapacity);
+  bool readOk = true;
+  char chunk[512];
+  for (;;) {
+    const int n = in.read(chunk, sizeof(chunk));
+    if (n < 0) {
+      readOk = false;
+      break;
+    }
+    if (n == 0) break;
+    if (!buf.insert(buf.size(), chunk, static_cast<size_t>(n))) {
+      readOk = false;
+      break;
+    }
+  }
+  in.close();
+  SdMan.remove(kDownloadTmp);
+  if (!readOk) {
+    err = tooLargeError(name);
+    return false;
+  }
+  if (!asMarkdown) xcore::importMarkdown(buf);
+  if (!exists) {
+    if (!storage::createNote(name, true)) {
+      err = storageError("create \"" + name + "\"");
+      return false;
+    }
+  }
+  if (!storage::saveNote(name, buf)) {
+    if (!exists) storage::deleteNote(name);
+    err = storageError("save \"" + name + "\"");
+    return false;
+  }
+  if (!fileChecksum(storage::notePath(name), crc, size, words)) {
+    err = storageError("read \"" + name + "\"");
+    return false;
+  }
+  storage::recordSaved(name, words, storage::now());
+  return true;
+}
+
+// --- HTTP -------------------------------------------------------------------------
+
+net::Response apiCall(Session& s, const char* method, const String& url, FsFile* upload, size_t uploadSize,
+                      FsFile* saveTo, const net::Header* headers = nullptr, size_t headerCount = 0) {
+  net::SendOptions opt;
+  opt.authorization = s.cfg.authorization.c_str();
+  if (upload && uploadSize > 0) opt.contentType = kJson;
+  opt.headers = headers;
+  opt.headerCount = headerCount;
+  opt.upload = upload;
+  opt.uploadSize = uploadSize;
+  opt.saveTo = saveTo;
+  opt.retry = false;  // an interrupted create must not make a second note
+  return net::send(method, url, opt);
+}
+
+bool readJsonFile(const char* path, JsonDocument& doc, JsonDocument* filter) {
+  FsFile f = SdMan.open(path, O_RDONLY);
+  if (!f) return false;
+  const DeserializationError err =
+      filter ? deserializeJson(doc, f, DeserializationOption::Filter(*filter)) : deserializeJson(doc, f);
+  f.close();
+  return !err;
+}
+
 // --- Notes API --------------------------------------------------------------------
 
-bool fetchRemote(Session& s, std::vector<RemoteNote>& out, ErrorInfo& err) {
+RemoteNote* findRemote(std::vector<RemoteNote>& remote, uint32_t id) {
+  for (RemoteNote& r : remote) {
+    if (r.id == id) return &r;
+  }
+  return nullptr;
+}
+
+void eraseRemote(std::vector<RemoteNote>& remote, uint32_t id) {
+  remote.erase(std::remove_if(remote.begin(), remote.end(), [&](const RemoteNote& r) { return r.id == id; }),
+               remote.end());
+}
+
+bool claimed(const std::vector<uint32_t>& ids, uint32_t id) {
+  return std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+
+bool fetchRemoteList(Session& s, std::vector<RemoteNote>& out, ErrorInfo& err) {
   SdMan.remove(kReplyTmp);
   FsFile reply = SdMan.open(kReplyTmp, O_WRONLY | O_CREAT | O_TRUNC);
   if (!reply) {
@@ -386,6 +611,7 @@ bool fetchRemote(Session& s, std::vector<RemoteNote>& out, ErrorInfo& err) {
   JsonDocument filter;
   filter[0]["id"] = true;
   filter[0]["title"] = true;
+  filter[0]["etag"] = true;
   filter[0]["category"] = true;
   JsonDocument doc;
   const bool parsed = readJsonFile(kReplyTmp, doc, &filter);
@@ -398,29 +624,147 @@ bool fetchRemote(Session& s, std::vector<RemoteNote>& out, ErrorInfo& err) {
   for (JsonObject item : doc.as<JsonArray>()) {
     const uint32_t id = item["id"] | 0u;
     const char* category = item["category"] | "";
-    const char* title = item["title"] | "";
     // The category query needs Notes API 1.1; check each note too, so an older
-    // server that ignores it can never make us adopt a note from elsewhere.
-    if (id != 0 && strcmp(category, s.cfg.category.c_str()) == 0) out.push_back({id, title});
+    // server that ignores it can never make us touch a note from elsewhere.
+    if (id != 0 && strcmp(category, s.cfg.category.c_str()) == 0) {
+      out.push_back({id, item["title"] | "", item["etag"] | "", category});
+    }
   }
   return true;
 }
 
-bool isClaimed(JsonObject files, uint32_t id) {
-  for (JsonPair kv : files) {
-    if ((kv.value()["id"] | 0u) == id) return true;
+// Metadata of one note without its content. False on a network/API error;
+// `exists` is false for a 404.
+bool fetchNoteMeta(Session& s, uint32_t id, RemoteNote& out, bool& exists, ErrorInfo& err) {
+  exists = false;
+  SdMan.remove(kReplyTmp);
+  FsFile reply = SdMan.open(kReplyTmp, O_WRONLY | O_CREAT | O_TRUNC);
+  if (!reply) {
+    err = storageError("create a temporary reply file");
+    return false;
   }
-  return false;
+  String url = String(s.base.c_str()) + "/notes/";
+  url += id;
+  url += "?exclude=content";
+  const net::Response r = apiCall(s, "GET", url, nullptr, 0, &reply);
+  reply.close();
+  if (r.status == 404) {
+    SdMan.remove(kReplyTmp);
+    return true;
+  }
+  if (!r.ok()) {
+    SdMan.remove(kReplyTmp);
+    err = describe(s, r);
+    return false;
+  }
+  JsonDocument filter;
+  filter["id"] = true;
+  filter["title"] = true;
+  filter["etag"] = true;
+  filter["category"] = true;
+  JsonDocument doc;
+  const bool parsed = readJsonFile(kReplyTmp, doc, &filter);
+  SdMan.remove(kReplyTmp);
+  if (!parsed || !doc.is<JsonObject>()) {
+    err = unexpectedReply();
+    return false;
+  }
+  out.id = doc["id"] | 0u;
+  out.title = doc["title"] | "";
+  out.etag = doc["etag"] | "";
+  out.category = doc["category"] | "";
+  if (out.id == 0) {
+    err = unexpectedReply();
+    return false;
+  }
+  exists = true;
+  return true;
 }
 
-// Creates (id == 0) or updates (id != 0) one note. On a 404 for an update,
-// `gone` is set so the caller can create it fresh, as Google's sync does.
-bool sendNote(Session& s, bool create, uint32_t id, UploadOutcome& outcome, bool& gone, ErrorInfo& err) {
-  gone = false;
+// Full note including content. Closes the secure connection before parsing so
+// the TLS stack and the decoded note text are not in RAM together.
+bool fetchNoteFull(Session& s, uint32_t id, RemoteFull& out, bool& exists, ErrorInfo& err) {
+  exists = false;
+  SdMan.remove(kReplyTmp);
+  FsFile reply = SdMan.open(kReplyTmp, O_WRONLY | O_CREAT | O_TRUNC);
+  if (!reply) {
+    err = storageError("create a temporary reply file");
+    return false;
+  }
+  String url = String(s.base.c_str()) + "/notes/";
+  url += id;
+  const net::Response r = apiCall(s, "GET", url, nullptr, 0, &reply);
+  reply.close();
+  if (r.status == 404) {
+    SdMan.remove(kReplyTmp);
+    return true;
+  }
+  if (!r.ok()) {
+    SdMan.remove(kReplyTmp);
+    err = describe(s, r);
+    return false;
+  }
+  net::closeConnections();
+  JsonDocument filter;
+  filter["id"] = true;
+  filter["title"] = true;
+  filter["etag"] = true;
+  filter["category"] = true;
+  filter["content"] = true;
+  filter["error"] = true;
+  JsonDocument doc;
+  const bool parsed = readJsonFile(kReplyTmp, doc, &filter);
+  SdMan.remove(kReplyTmp);
+  if (!parsed || !doc.is<JsonObject>()) {
+    err = unexpectedReply();
+    return false;
+  }
+  if (doc["error"] | false) {
+    err = {syncapi::FailureKind::Server, "Nextcloud couldn't read the note",
+           "Nextcloud reported that it could not read this note's content. Check the note in Nextcloud and try "
+           "again."};
+    return false;
+  }
+  out.id = doc["id"] | 0u;
+  out.title = doc["title"] | "";
+  out.etag = doc["etag"] | "";
+  out.category = doc["category"] | "";
+  if (out.id == 0) {
+    err = unexpectedReply();
+    return false;
+  }
+  const char* content = doc["content"] | "";
+  const size_t contentLen = strlen(content);
+  if (contentLen > kNoteCap) {
+    err = tooLargeError(out.title);
+    return false;
+  }
+  SdMan.remove(kDownloadTmp);
+  FsFile staged = SdMan.open(kDownloadTmp, O_WRONLY | O_CREAT | O_TRUNC);
+  if (!staged) {
+    err = storageError("create a temporary download file");
+    return false;
+  }
+  bool writeOk = contentLen == 0 || staged.write(content, contentLen) == contentLen;
+  writeOk = staged.sync() && writeOk;
+  writeOk = staged.close() && writeOk;
+  if (!writeOk) {
+    SdMan.remove(kDownloadTmp);
+    err = storageError("write a temporary download file");
+    return false;
+  }
+  exists = true;
+  return true;
+}
+
+// Creates (id == 0) or updates (id != 0) one note from kUploadTmp. An update
+// sends If-Match with the ETag the update was based on.
+UploadResult sendNote(Session& s, bool create, uint32_t id, const std::string& ifMatch, UploadOutcome& outcome,
+                      ErrorInfo& err) {
   FsFile payload = SdMan.open(kUploadTmp, O_RDONLY);
   if (!payload) {
     err = storageError("read the temporary upload file");
-    return false;
+    return UploadResult::Error;
   }
   const size_t payloadSize = static_cast<size_t>(payload.fileSize());
   SdMan.remove(kReplyTmp);
@@ -428,24 +772,30 @@ bool sendNote(Session& s, bool create, uint32_t id, UploadOutcome& outcome, bool
   if (!reply) {
     payload.close();
     err = storageError("create a temporary reply file");
-    return false;
+    return UploadResult::Error;
   }
   String url = String(s.base.c_str()) + "/notes";
   if (!create) {
     url += "/";
     url += id;
   }
-  const net::Response r = apiCall(s, create ? "POST" : "PUT", url, &payload, payloadSize, &reply);
+  net::Header header{"If-Match", nullptr};
+  const net::Header* headers = nullptr;
+  size_t headerCount = 0;
+  if (!create && !ifMatch.empty()) {
+    header.value = ifMatch.c_str();
+    headers = &header;
+    headerCount = 1;
+  }
+  const net::Response r = apiCall(s, create ? "POST" : "PUT", url, &payload, payloadSize, &reply, headers, headerCount);
   payload.close();
   reply.close();
   if (!r.ok()) {
     SdMan.remove(kReplyTmp);
-    if (!create && r.status == 404) {
-      gone = true;
-      return false;
-    }
+    if (!create && r.status == 404) return UploadResult::NotFound;
+    if (!create && r.status == 412) return UploadResult::PreconditionFailed;
     err = describe(s, r);
-    return false;
+    return UploadResult::Error;
   }
 
   JsonDocument filter;
@@ -457,55 +807,83 @@ bool sendNote(Session& s, bool create, uint32_t id, UploadOutcome& outcome, bool
   SdMan.remove(kReplyTmp);
   if (!parsed || !doc.is<JsonObject>()) {
     err = unexpectedReply();
-    return false;
+    return UploadResult::Error;
   }
   outcome.id = doc["id"] | 0u;
   outcome.etag = doc["etag"] | "";
   outcome.title = doc["title"] | "";
   if (outcome.id == 0) {
     err = unexpectedReply();
-    return false;
+    return UploadResult::Error;
   }
-  return true;
+  return UploadResult::Ok;
 }
 
-bool uploadNote(Session& s, JsonDocument& manifest, const Pending& p, const std::vector<RemoteNote>& remote,
-                ErrorInfo& err) {
-  JsonObject files = manifest["files"].as<JsonObject>();
-  uint32_t id = files[p.name.c_str()]["id"] | 0u;
-  const bool wasDeleted = manifest["deleted"][p.name.c_str()] | false;
-  if (id == 0 && !wasDeleted) {
-    // No record (first sync, or the card's record was lost): adopt a note of
-    // the same title already in the category rather than making a duplicate.
-    // A note deleted on the card is not adopted again: its Nextcloud copy stays
-    // untouched, and a new note of that name becomes a new Nextcloud note.
-    for (const RemoteNote& r : remote) {
-      if (strcasecmp(r.title.c_str(), p.name.c_str()) == 0 && !isClaimed(files, r.id)) {
-        id = r.id;
-        break;
-      }
-    }
-  }
+bool deleteRemote(Session& s, uint32_t id, ErrorInfo& err) {
+  String url = String(s.base.c_str()) + "/notes/";
+  url += id;
+  const net::Response r = apiCall(s, "DELETE", url, nullptr, 0, nullptr);
+  if (r.ok() || r.status == 404) return true;
+  err = describe(s, r);
+  return false;
+}
 
-  UploadOutcome outcome;
-  bool gone = false;
-  const bool created = id == 0;
-  bool ok = sendNote(s, created, id, outcome, gone, err);
-  if (!ok && !created && gone) {
+// Builds and sends the note under `name` to an existing or new remote note.
+UploadResult putLocalNote(Session& s, const std::string& name, bool remoteExists, uint32_t id,
+                          const std::string& ifMatch, UploadOutcome& out, ErrorInfo& err) {
+  net::closeConnections();
+  if (!buildPayload(name, s.cfg, err)) return UploadResult::Error;
+  if (!remoteExists) return sendNote(s, true, 0, "", out, err);
+  UploadResult r = sendNote(s, false, id, ifMatch, out, err);
+  if (r == UploadResult::NotFound) {
     net::closeConnections();
-    ok = sendNote(s, true, 0, outcome, gone, err);
+    r = sendNote(s, true, 0, "", out, err);
   }
-  if (!ok) return false;
+  return r;
+}
 
-  JsonObject entry = files[p.name.c_str()].to<JsonObject>();  // also clears a pending rename
-  entry["id"] = outcome.id;
-  entry["etag"] = outcome.etag.c_str();
-  entry["title"] = outcome.title.c_str();
-  entry["crc"] = p.crc;
-  entry["size"] = p.size;
-  entry["at"] = storage::now();
-  if (wasDeleted) manifest["deleted"].as<JsonObject>().remove(p.name.c_str());
-  return true;
+std::string conflictSentence(JsonDocument& manifest) {
+  std::vector<std::string> names;
+  for (JsonPair kv : manifest["conflicts"].as<JsonObject>()) names.push_back(kv.key().c_str());
+  if (names.empty()) return {};
+  const std::string count = std::to_string(names.size());
+  std::string s = count + (names.size() == 1 ? " note needs attention: \"" : " notes need attention: \"");
+  if (names.size() == 1) {
+    s += names[0] + "\"";
+  } else if (names.size() == 2) {
+    s += names[0] + "\" and \"" + names[1] + "\"";
+  } else {
+    s += names[0] + "\", \"" + names[1] + "\" and " + std::to_string(names.size() - 2) + " more";
+  }
+  s += ". Open Sync settings > Conflicts.";
+  return s;
+}
+
+std::string summaryText(const syncapi::Result& res) {
+  std::vector<std::string> parts;
+  auto add = [&](int n, const char* singular, const char* plural) {
+    if (n > 0) parts.push_back(std::to_string(n) + " " + (n == 1 ? singular : plural));
+  };
+  add(res.uploaded, "uploaded", "uploaded");
+  add(res.downloaded, "downloaded", "downloaded");
+  add(res.deleted, "deleted", "deleted");
+  if (parts.empty()) {
+    return "Everything is already up to date (" + std::to_string(res.unchanged) +
+           (res.unchanged == 1 ? " note)." : " notes).");
+  }
+  std::string out = "Sync complete: ";
+  for (size_t i = 0; i < parts.size(); ++i) {
+    if (i) out += ", ";
+    out += parts[i];
+  }
+  out += ".";
+  return out;
+}
+
+void applyResultEffects(JsonDocument& manifest, const std::string& name) {
+  manifest["conflicts"].as<JsonObject>().remove(name.c_str());
+  manifest["pendingDeletes"].as<JsonObject>().remove(name.c_str());
+  if (manifest["deleted"].is<JsonObject>()) manifest["deleted"].as<JsonObject>().remove(name.c_str());
 }
 
 }  // namespace
@@ -521,26 +899,46 @@ void noteRenamed(const std::string& from, const std::string& to) {
   JsonDocument manifest;
   loadManifest(manifest);
   JsonObject files = manifest["files"].as<JsonObject>();
+  bool changed = false;
   JsonObject old = files[from.c_str()].as<JsonObject>();
-  if (old.isNull()) return;  // never uploaded: nothing in Nextcloud to rename
-  files[to.c_str()].set(old);
-  files[to.c_str()]["rename"] = true;
-  files.remove(from.c_str());
-  saveManifest(manifest);
+  if (!old.isNull()) {
+    files[to.c_str()].set(old);
+    files[to.c_str()]["rename"] = true;
+    files.remove(from.c_str());
+    changed = true;
+  }
+  JsonObject conflicts = manifest["conflicts"].as<JsonObject>();
+  JsonObject oldConflict = conflicts[from.c_str()].as<JsonObject>();
+  if (!oldConflict.isNull()) {
+    conflicts[to.c_str()].set(oldConflict);
+    conflicts.remove(from.c_str());
+    changed = true;
+  }
+  if (changed) saveManifest(manifest);
 }
 
 void noteDeleted(const std::string& name) {
   JsonDocument manifest;
   loadManifest(manifest);
-  JsonObject files = manifest["files"].as<JsonObject>();
-  if (files[name.c_str()].isNull()) return;  // never uploaded: nothing to leave alone
-  files.remove(name.c_str());
-  // Remember the title: a later note of the same name must not adopt and
-  // overwrite the copy that was left in Nextcloud.
-  JsonObject deleted = manifest["deleted"].is<JsonObject>() ? manifest["deleted"].as<JsonObject>()
-                                                            : manifest["deleted"].to<JsonObject>();
-  deleted[name.c_str()] = true;
-  saveManifest(manifest);
+  bool changed = false;
+  if (hasConflict(manifest, name)) {
+    // Keep the conflict: the Nextcloud copy may have changed, and the user can
+    // still choose to restore it or delete it from the Conflicts screen.
+    JsonObject files = manifest["files"].as<JsonObject>();
+    if (!files[name.c_str()].isNull()) {
+      files.remove(name.c_str());
+      changed = true;
+    }
+  } else {
+    JsonObject files = manifest["files"].as<JsonObject>();
+    JsonObject old = files[name.c_str()].as<JsonObject>();
+    if (!old.isNull()) {
+      manifest["pendingDeletes"][name.c_str()].set(old);
+      files.remove(name.c_str());
+      changed = true;
+    }
+  }
+  if (changed) saveManifest(manifest);
 }
 
 void signOut() {
@@ -563,6 +961,30 @@ uint32_t lastSyncedAt() {
     if (fileAt > at) at = fileAt;
   }
   return at;
+}
+
+const char* conflictReasonLabel(const std::string& reason) {
+  if (reason == kReasonLocalDeleted) return "Deleted here, changed in Nextcloud";
+  if (reason == kReasonLocalChanged) return "Changed here, deleted in Nextcloud";
+  if (reason == kReasonTitleCollision) return "Title clashes with another note";
+  return "Changed here and in Nextcloud";
+}
+
+std::vector<ConflictInfo> conflicts() {
+  JsonDocument manifest;
+  loadManifest(manifest);
+  std::vector<ConflictInfo> out;
+  for (JsonPair kv : manifest["conflicts"].as<JsonObject>()) {
+    ConflictInfo c;
+    c.name = kv.key().c_str();
+    c.reason = kv.value()["reason"] | kReasonBothChanged;
+    c.localExists = storage::noteExists(c.name);
+    out.push_back(std::move(c));
+  }
+  std::sort(out.begin(), out.end(), [](const ConflictInfo& a, const ConflictInfo& b) {
+    return xcore::nameLess(a.name, b.name);
+  });
+  return out;
 }
 
 syncapi::Result sync(syncapi::Ui& ui, const char* wifiSsid) {
@@ -591,110 +1013,346 @@ syncapi::Result sync(syncapi::Ui& ui, const char* wifiSsid) {
   loadManifest(manifest);
   if (String(manifest["server"] | "") != s.cfg.server.c_str() || String(manifest["user"] | "") != s.cfg.user.c_str() ||
       String(manifest["category"] | "") != s.cfg.category.c_str()) {
-    // A different account, server or category: the recorded note ids belong
-    // somewhere else. Every note goes to the new place.
     clearManifestFiles(manifest);
     manifest["server"] = s.cfg.server.c_str();
     manifest["user"] = s.cfg.user.c_str();
     manifest["category"] = s.cfg.category.c_str();
-    saveManifest(manifest);  // the old ids are gone even if this sync stops early
+    saveManifest(manifest);
   }
+  manifest["version"] = kManifestVersion;
+  normalizeManifest(manifest);
 
-  const std::vector<std::string> notes = storage::listNotes();
-  JsonObject files = manifest["files"].as<JsonObject>();
-  // Drop records of notes that no longer exist on the card.
-  {
-    std::vector<std::string> stale;
-    for (JsonPair kv : files) {
-      const std::string key = kv.key().c_str();
-      bool present = false;
-      for (const auto& n : notes) present = present || n == key;
-      if (!present) stale.push_back(key);
-    }
-    for (const auto& key : stale) files.remove(key.c_str());
-  }
-
-  std::vector<Pending> pending;
-  std::vector<storage::SyncRecord> synced;
-  for (const auto& name : notes) {
-    uint32_t crc = 0;
-    uint32_t size = 0;
-    uint32_t words = 0;
-    if (!fileChecksum(storage::notePath(name), crc, size, words)) {
-      ++res.failed;
-      ErrorInfo err = storageError("read \"" + name + "\"");
-      res.failureKind = err.kind;
-      res.title = err.title;
-      res.message = err.body;
-      cleanupTemp();
-      return res;
-    }
-    JsonObject entry = files[name.c_str()].as<JsonObject>();
-    const bool same = !entry.isNull() && (entry["id"] | 0u) != 0u && (entry["crc"] | 0u) == crc &&
-                      (entry["size"] | 0u) == size && !(entry["rename"] | false);
-    if (same) {
-      ++res.unchanged;
-      if (entry["at"].isNull()) entry["at"] = storage::now();
-      synced.push_back({name, words, entry["at"] | 0u});
-    } else {
-      pending.push_back({name, crc, size, words});
-    }
-  }
-
-  // A note without a recorded server id may already exist in the category
-  // (first sync after setup, or the sync record was lost). One metadata-only
-  // listing lets it be adopted by title instead of uploaded twice.
-  std::vector<RemoteNote> remote;
-  bool needRemote = false;
-  for (const Pending& p : pending) {
-    if ((files[p.name.c_str()]["id"] | 0u) == 0u) needRemote = true;
-  }
-  if (needRemote && !pending.empty()) {
-    ui.status("Looking for notes already in Nextcloud...");
-    ErrorInfo err;
-    if (!fetchRemote(s, remote, err)) {
-      cleanupTemp();
-      res.failureKind = err.kind;
-      res.title = err.title;
-      res.message = err.body;
-      return res;
-    }
-  }
-
-  bool cancelled = false;
   ErrorInfo err;
-  for (size_t i = 0; i < pending.size(); ++i) {
+  std::vector<RemoteNote> remote;
+  if (!fetchRemoteList(s, remote, err)) {
+    cleanupTemp();
+    res.failureKind = err.kind;
+    res.title = err.title;
+    res.message = err.body;
+    return res;
+  }
+
+  // Conflicts already known stay blocked and count in the result.
+  res.conflicts = static_cast<int>(manifest["conflicts"].as<JsonObject>().size());
+
+  std::vector<std::string> notes = storage::listNotes();
+  auto localPresent = [&](const std::string& name) {
+    return std::find(notes.begin(), notes.end(), name) != notes.end();
+  };
+
+  // A note file that disappeared without noteDeleted (for example removed from
+  // the card in a computer) is treated as a local deletion.
+  {
+    std::vector<std::string> vanished;
+    for (JsonPair kv : manifest["files"].as<JsonObject>()) {
+      const std::string name = kv.key().c_str();
+      if (!localPresent(name) && !hasConflict(manifest, name)) vanished.push_back(name);
+    }
+    for (const std::string& name : vanished) {
+      JsonObject files = manifest["files"].as<JsonObject>();
+      manifest["pendingDeletes"][name.c_str()].set(files[name.c_str()]);
+      files.remove(name.c_str());
+      saveManifest(manifest);
+    }
+  }
+
+  // --- Deletions made on XType: delete the Nextcloud note unless it changed there.
+  bool cancelled = false;
+  {
+    std::vector<std::string> names;
+    for (JsonPair kv : manifest["pendingDeletes"].as<JsonObject>()) names.push_back(kv.key().c_str());
+    for (const std::string& name : names) {
+      if (ui.cancelled()) {
+        cancelled = true;
+        break;
+      }
+      if (manifest["pendingDeletes"][name.c_str()].isNull()) continue;
+      if (hasConflict(manifest, name)) {
+        manifest["pendingDeletes"].as<JsonObject>().remove(name.c_str());
+        saveManifest(manifest);
+        continue;
+      }
+      const DeleteRecord d = readDeleteRecord(manifest, name);
+      RemoteNote* rem = findRemote(remote, d.id);
+      if (!rem) {
+        // Already gone from the category (deleted or moved elsewhere).
+        manifest["pendingDeletes"].as<JsonObject>().remove(name.c_str());
+        saveManifest(manifest);
+        continue;
+      }
+      const bool remoteChanged = rem->etag != d.etag;
+      const bool localBack = localPresent(name);
+      if (remoteChanged) {
+        const char* reason = localBack ? kReasonBothChanged : kReasonLocalDeleted;
+        if (addConflict(manifest, name, d.id, rem->etag, rem->title, reason)) ++res.conflicts;
+        manifest["pendingDeletes"].as<JsonObject>().remove(name.c_str());
+        saveManifest(manifest);
+        continue;
+      }
+      char line[160];
+      snprintf(line, sizeof(line), "Deleting in Nextcloud: %s", name.c_str());
+      ui.status(line);
+      if (!deleteRemote(s, d.id, err)) {
+        res.failureKind = err.kind;
+        res.title = err.title;
+        res.message = err.body;
+        cleanupTemp();
+        return res;
+      }
+      eraseRemote(remote, d.id);
+      manifest["pendingDeletes"].as<JsonObject>().remove(name.c_str());
+      if (!localBack) ++res.deleted;
+      saveManifest(manifest);
+    }
+  }
+
+  // Note ids already spoken for, so a new remote note is never downloaded over
+  // a managed, conflicted or paused one.
+  std::vector<uint32_t> claimedIds;
+  for (JsonPair kv : manifest["files"].as<JsonObject>()) {
+    const uint32_t id = kv.value()["id"] | 0u;
+    if (id != 0) claimedIds.push_back(id);
+  }
+  for (JsonPair kv : manifest["conflicts"].as<JsonObject>()) {
+    const uint32_t id = kv.value()["id"] | 0u;
+    if (id != 0) claimedIds.push_back(id);
+  }
+
+  std::vector<storage::SyncRecord> synced;
+
+  // --- Notes on the card.
+  for (const std::string& name : notes) {
+    if (cancelled) break;
     if (ui.cancelled()) {
       cancelled = true;
       break;
     }
-    char line[160];
-    snprintf(line, sizeof(line), "Uploading %u of %u: %s", static_cast<unsigned>(i + 1),
-             static_cast<unsigned>(pending.size()), pending[i].name.c_str());
-    ui.status(line);
+    if (hasConflict(manifest, name)) continue;
 
-    // Finish with the secure connection before converting the next note: a
-    // Rich Text note is read into its buffer here, and the TLS session's memory
-    // must not be sitting beside it.
-    net::closeConnections();
-    if (!buildPayload(pending[i].name, s.cfg, err)) {
+    FileRecord rec = readFileRecord(manifest, name);
+    if (rec.present && rec.paused) {
+      if (rec.id == 0 || !findRemote(remote, rec.id)) continue;  // still outside the category
+      manifest["files"][name.c_str()].as<JsonObject>().remove("paused");
+      rec.paused = false;
+    }
+
+    uint32_t crc = 0;
+    uint32_t size = 0;
+    uint32_t words = 0;
+    if (!fileChecksum(storage::notePath(name), crc, size, words)) {
+      err = storageError("read \"" + name + "\"");
       ++res.failed;
       break;
     }
-    if (uploadNote(s, manifest, pending[i], remote, err)) {
-      const uint32_t at = storage::now();
-      manifest["files"][pending[i].name.c_str()]["at"] = at;
-      synced.push_back({pending[i].name, pending[i].words, at});
+    const uint32_t now = storage::now();
+
+    if (rec.id == 0) {
+      // A new local note. If a note of that title is already in the category
+      // (first sync, or a lost sync record), do not overwrite either silently.
+      bool adoptedConflict = false;
+      if (!(manifest["deleted"][name.c_str()] | false)) {
+        for (const RemoteNote& r : remote) {
+          if (sameName(r.title, name) && !claimed(claimedIds, r.id)) {
+            if (addConflict(manifest, name, r.id, r.etag, r.title, kReasonBothChanged)) ++res.conflicts;
+            claimedIds.push_back(r.id);
+            saveManifest(manifest);
+            adoptedConflict = true;
+            break;
+          }
+        }
+      }
+      if (adoptedConflict) continue;
+      char line[160];
+      snprintf(line, sizeof(line), "Uploading: %s", name.c_str());
+      ui.status(line);
+      UploadOutcome out;
+      const UploadResult r = putLocalNote(s, name, false, 0, "", out, err);
+      if (r != UploadResult::Ok) {
+        ++res.failed;
+        break;
+      }
+      writeFileRecord(manifest, name, out.id, out.etag, out.title, crc, size, now);
+      if (manifest["deleted"].is<JsonObject>()) manifest["deleted"].as<JsonObject>().remove(name.c_str());
+      claimedIds.push_back(out.id);
+      synced.push_back({name, words, now});
       ++res.uploaded;
-      saveManifest(manifest);  // resume from here if the sync is interrupted
-      SdMan.remove(kUploadTmp);
-    } else {
-      ++res.failed;
-      break;
+      saveManifest(manifest);
+      continue;
+    }
+
+    RemoteNote* rem = findRemote(remote, rec.id);
+    if (!rec.paused && !rem) {
+      // Not in the category now: either deleted in Nextcloud, or moved to
+      // another category. Check which before touching the local copy.
+      RemoteNote meta;
+      bool exists = false;
+      if (!fetchNoteMeta(s, rec.id, meta, exists, err)) {
+        ++res.failed;
+        break;
+      }
+      if (exists) {
+        manifest["files"][name.c_str()]["paused"] = true;
+        saveManifest(manifest);
+        continue;
+      }
+      const bool localChanged = rec.renamed || rec.crc != crc || rec.size != size;
+      if (localChanged) {
+        if (addConflict(manifest, name, rec.id, rec.etag, rec.title, kReasonLocalChanged)) ++res.conflicts;
+        saveManifest(manifest);
+        continue;
+      }
+      char line[160];
+      snprintf(line, sizeof(line), "Deleting from XType: %s", name.c_str());
+      ui.status(line);
+      if (!storage::deleteNote(name)) {
+        err = storageError("delete \"" + name + "\"");
+        ++res.failed;
+        break;
+      }
+      manifest["files"].as<JsonObject>().remove(name.c_str());
+      res.removed.push_back(name);
+      ++res.deleted;
+      saveManifest(manifest);
+      continue;
+    }
+
+    const bool localChanged = rec.renamed || rec.crc != crc || rec.size != size;
+    const bool remoteChanged = rec.etag != rem->etag;
+
+    if (!localChanged && !remoteChanged) {
+      ++res.unchanged;
+      if (manifest["files"][name.c_str()]["at"].isNull()) manifest["files"][name.c_str()]["at"] = now;
+      synced.push_back({name, words, manifest["files"][name.c_str()]["at"] | 0u});
+      continue;
+    }
+
+    if (localChanged && !remoteChanged) {
+      char line[160];
+      snprintf(line, sizeof(line), "Uploading: %s", name.c_str());
+      ui.status(line);
+      UploadOutcome out;
+      const UploadResult r = putLocalNote(s, name, true, rec.id, rec.etag, out, err);
+      if (r == UploadResult::PreconditionFailed) {
+        if (addConflict(manifest, name, rec.id, rem->etag, rem->title, kReasonBothChanged)) ++res.conflicts;
+        saveManifest(manifest);
+        continue;
+      }
+      if (r == UploadResult::NotFound) {
+        if (addConflict(manifest, name, rec.id, rec.etag, rec.title, kReasonLocalChanged)) ++res.conflicts;
+        saveManifest(manifest);
+        continue;
+      }
+      if (r != UploadResult::Ok && rec.id != 0) {
+        ++res.failed;
+        break;
+      }
+      writeFileRecord(manifest, name, out.id, out.etag, out.title, crc, size, now);
+      claimedIds.push_back(out.id);
+      synced.push_back({name, words, now});
+      ++res.uploaded;
+      saveManifest(manifest);
+      continue;
+    }
+
+    if (!localChanged && remoteChanged) {
+      const std::string desired = sanitizedTitle(rem->title);
+      const bool renameNeeded = !sameName(desired, name);
+      if (renameNeeded && (storage::noteExists(desired) || manifestReserves(manifest, desired, name))) {
+        if (addConflict(manifest, name, rec.id, rem->etag, rem->title, kReasonTitleCollision)) ++res.conflicts;
+        saveManifest(manifest);
+        continue;
+      }
+      char line[160];
+      snprintf(line, sizeof(line), "Downloading: %s", name.c_str());
+      ui.status(line);
+      RemoteFull full;
+      bool exists = false;
+      if (!fetchNoteFull(s, rec.id, full, exists, err)) {
+        ++res.failed;
+        break;
+      }
+      if (!exists) {
+        if (addConflict(manifest, name, rec.id, rec.etag, rec.title, kReasonLocalChanged)) ++res.conflicts;
+        saveManifest(manifest);
+        continue;
+      }
+      if (!sameName(full.category, s.cfg.category)) {
+        manifest["files"][name.c_str()]["paused"] = true;
+        saveManifest(manifest);
+        continue;
+      }
+      const bool asMarkdown = storage::noteIsMarkdown(name);
+      uint32_t ncrc = 0;
+      uint32_t nsize = 0;
+      uint32_t nwords = 0;
+      if (!applyRemoteDownload(name, true, asMarkdown, ncrc, nsize, nwords, err)) {
+        ++res.failed;
+        break;
+      }
+      std::string target = name;
+      if (renameNeeded) {
+        if (!storage::renameNote(name, desired)) {
+          err = storageError("rename \"" + name + "\"");
+          ++res.failed;
+          break;
+        }
+        target = desired;
+        manifest["files"].as<JsonObject>().remove(name.c_str());
+        res.renamed.push_back({name, target});
+      }
+      writeFileRecord(manifest, target, rec.id, full.etag, full.title, ncrc, nsize, now);
+      ++res.downloaded;
+      saveManifest(manifest);
+      continue;
+    }
+
+    if (localChanged && remoteChanged) {
+      if (addConflict(manifest, name, rec.id, rem->etag, rem->title, kReasonBothChanged)) ++res.conflicts;
+      saveManifest(manifest);
     }
   }
-  cleanupTemp();
 
+  // --- Notes that exist only in Nextcloud.
+  if (!cancelled) {
+    std::vector<RemoteNote> newOnServer;
+    for (const RemoteNote& r : remote) {
+      if (!claimed(claimedIds, r.id)) newOnServer.push_back(r);
+    }
+    for (const RemoteNote& r : newOnServer) {
+      if (ui.cancelled()) {
+        cancelled = true;
+        break;
+      }
+      const std::string name = uniqueLocalName(manifest, r.title, "", "");
+      char line[160];
+      snprintf(line, sizeof(line), "Downloading: %s", name.c_str());
+      ui.status(line);
+      RemoteFull full;
+      bool exists = false;
+      if (!fetchNoteFull(s, r.id, full, exists, err)) {
+        ++res.failed;
+        break;
+      }
+      if (!exists) continue;
+      if (!sameName(full.category, s.cfg.category)) {
+        claimedIds.push_back(r.id);
+        continue;
+      }
+      uint32_t crc = 0;
+      uint32_t size = 0;
+      uint32_t words = 0;
+      if (!applyRemoteDownload(name, false, true, crc, size, words, err)) {
+        ++res.failed;
+        break;
+      }
+      writeFileRecord(manifest, name, r.id, full.etag, full.title, crc, size, storage::now());
+      claimedIds.push_back(r.id);
+      ++res.downloaded;
+      saveManifest(manifest);
+    }
+  }
+
+  cleanupTemp();
   const bool ok = !cancelled && res.failed == 0;
   if (ok) {
     const uint32_t syncedNow = storage::now();
@@ -703,33 +1361,249 @@ syncapi::Result sync(syncapi::Ui& ui, const char* wifiSsid) {
   saveManifest(manifest);
   storage::recordSynced(synced);
 
+  res.conflicts = static_cast<int>(manifest["conflicts"].as<JsonObject>().size());
+  const std::string conflictMsg = conflictSentence(manifest);
+  res.ok = ok;
   if (cancelled) {
     res.failureKind = syncapi::FailureKind::Cancelled;
     res.title = "Sync cancelled";
-    res.message = "Sync cancelled. " + std::to_string(res.uploaded) +
-                  (res.uploaded == 1 ? " note uploaded before stopping." : " notes uploaded before stopping.");
+    res.message = "Sync cancelled. " + std::to_string(res.uploaded) + " uploaded, " + std::to_string(res.downloaded) +
+                  " downloaded, " + std::to_string(res.deleted) + " deleted before stopping.";
   } else if (res.failed > 0) {
     res.failureKind = err.kind == syncapi::FailureKind::None ? syncapi::FailureKind::Network : err.kind;
     res.title = err.title.empty() ? "Nextcloud" : err.title;
-    if (res.uploaded > 0) {
-      res.message = "Uploaded " + std::to_string(res.uploaded) + (res.uploaded == 1 ? " note" : " notes") +
-                    " before stopping.\n\n" + err.body;
-    } else {
-      res.message = err.body;
+    res.message = err.body;
+    if (res.uploaded + res.downloaded + res.deleted > 0) {
+      res.message = summaryText(res) + "\n\n" + err.body;
     }
-  } else if (res.uploaded == 0) {
-    res.message = "Everything is already backed up (" + std::to_string(res.unchanged) +
-                  (res.unchanged == 1 ? " note)." : " notes).");
   } else {
-    res.message = "Uploaded " + std::to_string(res.uploaded) + (res.uploaded == 1 ? " note" : " notes") +
-                  " to Nextcloud Notes";
-    if (res.unchanged > 0) {
-      res.message += "; " + std::to_string(res.unchanged) + (res.unchanged == 1 ? " was" : " were") +
-                     " already up to date";
+    res.message = summaryText(res);
+    if (!conflictMsg.empty()) {
+      res.message += "\n\n" + conflictMsg;
+      res.title = "Some notes need attention";
     }
-    res.message += ".";
   }
-  res.ok = ok;
+  return res;
+}
+
+syncapi::Result resolveConflict(syncapi::Ui& ui, const std::string& name, ConflictAction action,
+                                const char* wifiSsid) {
+  syncapi::Result res;
+  Session s;
+  if (wifiSsid) s.wifiSsid = wifiSsid;
+  if (!loadConfig(s.cfg)) {
+    res.failureKind = syncapi::FailureKind::Config;
+    res.title = "Nextcloud is not set up";
+    res.message = "Enter the Nextcloud server address, user name and app password on the Share page.";
+    return res;
+  }
+  s.base = xcore::nc::apiBase(s.cfg.server);
+  cleanupTemp();
+  JsonDocument manifest;
+  loadManifest(manifest);
+  normalizeManifest(manifest);
+  JsonVariantConst conflict = manifest["conflicts"][name.c_str()];
+  if (!conflict.is<JsonObjectConst>()) {
+    res.failureKind = syncapi::FailureKind::Config;
+    res.title = "Nothing to resolve";
+    res.message = "That note no longer needs attention.";
+    return res;
+  }
+  const uint32_t id = conflict["id"] | 0u;
+  ErrorInfo err;
+  auto fail = [&](const ErrorInfo& e) {
+    cleanupTemp();
+    res.ok = false;
+    res.failureKind = e.kind;
+    res.title = e.title;
+    res.message = e.body;
+    return res;
+  };
+  if (id == 0) return fail(storageError("read the conflict record"));
+
+  ui.status("Checking the note in Nextcloud...");
+  RemoteNote meta;
+  bool remoteExists = false;
+  if (!fetchNoteMeta(s, id, meta, remoteExists, err)) return fail(err);
+  const bool localExists = storage::noteExists(name);
+
+  if (action == ConflictAction::UseXType) {
+    if (!localExists) {
+      if (remoteExists) {
+        ui.status("Deleting from Nextcloud...");
+        if (!deleteRemote(s, id, err)) return fail(err);
+        ++res.deleted;
+      }
+      applyResultEffects(manifest, name);
+      manifest["files"].as<JsonObject>().remove(name.c_str());
+      saveManifest(manifest);
+      res.ok = true;
+      res.title = "Conflict resolved";
+      res.message = remoteExists ? "Deleted \"" + name + "\" in Nextcloud; the local copy is already gone."
+                                 : "The conflict for \"" + name + "\" was cleared.";
+      return res;
+    }
+
+    uint32_t crc = 0;
+    uint32_t size = 0;
+    uint32_t words = 0;
+    if (!fileChecksum(storage::notePath(name), crc, size, words)) {
+      return fail(storageError("read \"" + name + "\""));
+    }
+    ui.status("Uploading the XType version...");
+    UploadOutcome out;
+    UploadResult r = putLocalNote(s, name, remoteExists, id, meta.etag, out, err);
+    if (r == UploadResult::PreconditionFailed) {
+      // The Nextcloud copy changed again since it was checked. Read its latest
+      // ETag and overwrite once, as the user asked to keep the XType version.
+      RemoteNote fresh;
+      bool freshExists = false;
+      if (!fetchNoteMeta(s, id, fresh, freshExists, err)) return fail(err);
+      r = putLocalNote(s, name, freshExists, id, fresh.etag, out, err);
+    }
+    if (r != UploadResult::Ok) {
+      if (r == UploadResult::PreconditionFailed) {
+        return fail({syncapi::FailureKind::Server, "Note changed again",
+                     "Nextcloud changed this note again while resolving it. Try once more."});
+      }
+      return fail(err);
+    }
+    const uint32_t now = storage::now();
+    writeFileRecord(manifest, name, out.id, out.etag, out.title, crc, size, now);
+    applyResultEffects(manifest, name);
+    saveManifest(manifest);
+    storage::recordSynced({{name, words, now}});
+    res.ok = true;
+    res.title = "Conflict resolved";
+    res.message = "Kept the XType version of \"" + name + "\" in Nextcloud.";
+    res.uploaded = 1;
+    return res;
+  }
+
+  if (action == ConflictAction::UseNextcloud) {
+    if (!remoteExists) {
+      if (localExists) {
+        if (!storage::deleteNote(name)) return fail(storageError("delete \"" + name + "\""));
+        res.removed.push_back(name);
+        ++res.deleted;
+      }
+      manifest["files"].as<JsonObject>().remove(name.c_str());
+      applyResultEffects(manifest, name);
+      saveManifest(manifest);
+      res.ok = true;
+      res.title = "Conflict resolved";
+      res.message = localExists ? "Deleted \"" + name + "\" from XType; Nextcloud no longer has it."
+                                : "Both copies were gone; the conflict was cleared.";
+      return res;
+    }
+
+    ui.status("Downloading the Nextcloud version...");
+    RemoteFull full;
+    bool exists = false;
+    if (!fetchNoteFull(s, id, full, exists, err)) return fail(err);
+    if (!exists) {
+      if (localExists) {
+        if (!storage::deleteNote(name)) return fail(storageError("delete \"" + name + "\""));
+        res.removed.push_back(name);
+        ++res.deleted;
+      }
+      manifest["files"].as<JsonObject>().remove(name.c_str());
+      applyResultEffects(manifest, name);
+      saveManifest(manifest);
+      res.ok = true;
+      res.title = "Conflict resolved";
+      res.message = localExists ? "Deleted \"" + name + "\" from XType; Nextcloud no longer has it."
+                                : "Both copies were gone; the conflict was cleared.";
+      return res;
+    }
+    const std::string desired = sanitizedTitle(full.title);
+    std::string target = desired;
+    if (localExists) {
+      if (sameName(desired, name)) {
+        target = name;  // same name in other capitals: keep the card's spelling
+      } else if (storage::noteExists(desired) || manifestReserves(manifest, desired, name)) {
+        target = uniqueLocalName(manifest, full.title, "", name);
+      }
+    } else {
+      target = uniqueLocalName(manifest, full.title, "", "");
+    }
+    const bool asMarkdown = localExists ? storage::noteIsMarkdown(name) : true;
+    uint32_t crc = 0;
+    uint32_t size = 0;
+    uint32_t words = 0;
+    if (!applyRemoteDownload(localExists ? name : target, localExists, asMarkdown, crc, size, words, err)) {
+      return fail(err);
+    }
+    if (localExists && target != name) {
+      if (!storage::renameNote(name, target)) return fail(storageError("rename \"" + name + "\""));
+      manifest["files"].as<JsonObject>().remove(name.c_str());
+      res.renamed.push_back({name, target});
+    }
+    writeFileRecord(manifest, target, full.id, full.etag, full.title, crc, size, storage::now());
+    applyResultEffects(manifest, name);
+    manifest["pendingDeletes"].as<JsonObject>().remove(target.c_str());
+    if (manifest["deleted"].is<JsonObject>()) manifest["deleted"].as<JsonObject>().remove(target.c_str());
+    saveManifest(manifest);
+    res.ok = true;
+    res.title = "Conflict resolved";
+    res.downloaded = 1;
+    res.message = localExists ? "Kept the Nextcloud version of \"" + name + "\"."
+                              : "Restored \"" + target + "\" from Nextcloud.";
+    return res;
+  }
+
+  // KeepBoth
+  if (!localExists) {
+    return fail({syncapi::FailureKind::Config, "Keep both isn't available",
+                 "The local note is gone. Choose Use Nextcloud version to restore it, or Use XType version to delete "
+                 "the Nextcloud copy."});
+  }
+  if (!remoteExists) {
+    return fail({syncapi::FailureKind::Config, "Keep both isn't available",
+                 "The Nextcloud copy is gone. Choose Use XType version to upload the local note, or Use Nextcloud "
+                 "version to delete it locally."});
+  }
+  ui.status("Downloading the Nextcloud version...");
+  RemoteFull full;
+  bool exists = false;
+  if (!fetchNoteFull(s, id, full, exists, err)) return fail(err);
+  if (!exists) {
+    return fail({syncapi::FailureKind::Config, "Keep both isn't available",
+                 "The Nextcloud copy is gone. Sync again to see the note's current state."});
+  }
+  const std::string copyName = uniqueLocalName(manifest, full.title, " (Nextcloud)", name);
+  uint32_t ccrc = 0;
+  uint32_t csize = 0;
+  uint32_t cwords = 0;
+  if (!applyRemoteDownload(copyName, false, true, ccrc, csize, cwords, err)) return fail(err);
+
+  uint32_t crc = 0;
+  uint32_t size = 0;
+  uint32_t words = 0;
+  if (!fileChecksum(storage::notePath(name), crc, size, words)) {
+    storage::deleteNote(copyName);
+    return fail(storageError("read \"" + name + "\""));
+  }
+  ui.status("Uploading the XType version...");
+  UploadOutcome out;
+  UploadResult r = putLocalNote(s, name, true, id, full.etag, out, err);
+  if (r != UploadResult::Ok) {
+    storage::deleteNote(copyName);
+    if (r == UploadResult::PreconditionFailed) {
+      return fail({syncapi::FailureKind::Server, "Note changed again",
+                   "Nextcloud changed this note while resolving it. Try once more."});
+    }
+    return fail(err);
+  }
+  const uint32_t now = storage::now();
+  writeFileRecord(manifest, name, out.id, out.etag, out.title, crc, size, now);
+  applyResultEffects(manifest, name);
+  saveManifest(manifest);
+  storage::recordSynced({{name, words, now}});
+  res.ok = true;
+  res.title = "Conflict resolved";
+  res.message = "Kept both versions of \"" + name + "\". The Nextcloud copy is now \"" + copyName + "\" on XType.";
+  res.uploaded = 1;
   return res;
 }
 

@@ -132,8 +132,9 @@ class FileStream : public Stream {
   FsFile& file_;
 };
 
-// Like finish(), but a 2xx body is streamed into `file` (chunked replies
-// decoded by HTTPClient) so a note's text never has to fit in RAM.
+// Like finish(), but the body is streamed into `file` (chunked replies
+// decoded by HTTPClient) so a note's text never has to fit in RAM. The caller
+// interprets the status; the body is in the file.
 Response finishToFile(int status, const String& host, FsFile& file) {
   Response r;
   if (status <= 0) {
@@ -310,6 +311,9 @@ Response send(const char* method, const String& url, const SendOptions& opt) {
       closeConnections();
       r = beginFailureResponse();
     } else {
+      for (size_t h = 0; h < opt.headerCount && opt.headers; ++h) {
+        if (opt.headers[h].name && opt.headers[h].value) g_http->addHeader(opt.headers[h].name, opt.headers[h].value);
+      }
       int status = 0;
       if (opt.body) {
         // HTTPClient takes a mutable pointer but does not modify the payload.
@@ -320,7 +324,9 @@ Response send(const char* method, const String& url, const SendOptions& opt) {
       } else {
         status = g_http->sendRequest(method, static_cast<uint8_t*>(nullptr), 0);
       }
-      if (opt.saveTo && status >= 200 && status < 300) {
+      if (opt.saveTo && status > 0) {
+        // Stream every HTTP reply (including errors such as 412, whose body
+        // repeats the note) so no reply is ever collected whole in RAM.
         r = finishToFile(status, host, *opt.saveTo);
       } else {
         r = finish(status, host);
