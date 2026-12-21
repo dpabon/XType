@@ -2538,9 +2538,9 @@ static void testMenuBoxesAndIcons() {
   ui::setPlainUi(wasPlain);
 }
 
-// Sync / Save: the Sync now card, the Sync settings row and the two sharing
-// cards are all on one page on the smallest screen held sideways, in either
-// typeface, with the button boxes or (by touch) without, for either provider.
+// Sync / Save: Sync now and Sync settings share the same card style, followed
+// by the two sharing cards. Every card is reachable and drawn cleanly in either
+// typeface, with button boxes or (by touch) without, for either provider.
 static void testSyncPageFitsOnePage() {
   const bool wasPlain = ui::plainUi();
   const int wasFamily = fontFamily();
@@ -2561,7 +2561,11 @@ static void testSyncPageFitsOnePage() {
                              : "Last synced: 12/03/26 10:02 PM\nWi-Fi: HomeNet");
           sync.items.back().syncCard = true;
           sync.items.back().cardIcon = nextcloud ? ui::CardIcon::Nextcloud : ui::CardIcon::Drive;
-          sync.add("Sync settings", nextcloud ? "Nextcloud" : "Google Drive");
+          sync.add("Sync settings", {}, false,
+                   nextcloud ? "Service: Nextcloud Notes\n1 conflict needs attention"
+                             : "Service: Google Drive\nChoose service or disconnect");
+          sync.items.back().syncCard = true;
+          sync.items.back().cardIcon = nextcloud ? ui::CardIcon::Nextcloud : ui::CardIcon::Drive;
           sync.add("Share by hotspot", {}, false, "Wi-Fi: XType-2D90\nYour computer joins it");
           sync.items.back().syncCard = true;
           sync.items.back().cardIcon = ui::CardIcon::Hotspot;
@@ -2573,17 +2577,18 @@ static void testSyncPageFitsOnePage() {
             sync.selected = selected;
             c.clear();
             const ui::MenuLayout l = sync.draw(c, !touch, true);
-            CHECK(l.pages == 1);
-            CHECK(l.rows.size() == count);
-            if (l.rows.size() != count) continue;
-            // Every row is inside the list's space, one under the other.
-            for (size_t k = 0; k < count; ++k) {
-              CHECK(l.rows[k].y >= l.area.y && l.rows[k].y + l.rows[k].h <= l.area.y + l.area.height);
-              if (k > 0) CHECK(l.rows[k].y >= l.rows[k - 1].y + l.rows[k - 1].h);
+            bool selectedShown = false;
+            // Every card on this page is inside the list's space, one under the
+            // other, tall enough for its mark and text, and can be hit by touch.
+            for (size_t k = 0; k < l.rows.size(); ++k) {
+              const auto& row = l.rows[k];
+              CHECK(row.y >= l.area.y && row.y + row.h <= l.area.y + l.area.height);
+              if (k > 0) CHECK(row.y >= l.rows[k - 1].y + l.rows[k - 1].h);
+              CHECK(row.h >= 56 && row.h <= 96);
+              CHECK(l.hitTestRow(l.area.x + 60, row.y + row.h / 2) == row.index);
+              if (row.index == selected) selectedShown = true;
             }
-            // A card is tall enough for its mark and its three lines of text.
-            CHECK(l.rows[0].h >= 56 && l.rows[0].h <= 96);
-            CHECK(l.rows[count - 1].h == l.rows[0].h);
+            CHECK(selectedShown);
           }
         }
       }

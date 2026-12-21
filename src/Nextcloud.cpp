@@ -782,8 +782,12 @@ UploadResult sendNote(Session& s, bool create, uint32_t id, const std::string& i
   net::Header header{"If-Match", nullptr};
   const net::Header* headers = nullptr;
   size_t headerCount = 0;
+  // Nextcloud Notes compares If-Match against the ETag wrapped in double
+  // quotes (an HTTP entity-tag), although its API returns the bare hash.
+  std::string quotedIfMatch;
   if (!create && !ifMatch.empty()) {
-    header.value = ifMatch.c_str();
+    quotedIfMatch = ifMatch.front() == '"' && ifMatch.back() == '"' ? ifMatch : "\"" + ifMatch + "\"";
+    header.value = quotedIfMatch.c_str();
     headers = &header;
     headerCount = 1;
   }
