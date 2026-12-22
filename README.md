@@ -2,12 +2,11 @@
 
 ## What is different in this fork
 
-This fork of XType adds:
+This fork follows upstream XType, including its BLE pairing support for the Keychron V1 Ultra 8K, and adds:
 
-- **Keychron V1 Ultra 8K BLE pairing:** fixes for pairing and typing on the **Keychron V1 Ultra 8K** over its stock Bluetooth LE HID mode, including Secure Connections passkey pairing, Just Works fallback, robust security handling, Keychron report decoding, and UI diagnostics. See [Keychron V1 Ultra 8K pairing details](#keychron-v1-ultra-8k-pairing-details).
 - **About screen and build stamp:** **Settings → About** shows the device profile, firmware version, build commit/time, chip, flash size, SD card usage, display controller, resolution, touch/frontlight/RTC/IMU presence, and MAC address; `xt version` reports the same firmware/build info over the USB serial console.
 - **Nextcloud Notes backup:** one-way, on-demand upload of new and changed notes to a Nextcloud Notes category using an app password over HTTPS. See [Nextcloud Notes](#nextcloud-notes).
-- **Prebuilt X3 image:** [`dist/XType-x3.bin`](dist/XType-x3.bin), verified pairing and typing with a Keychron V1 Ultra 8K on an X3.
+- **Prebuilt X3 image:** [`dist/XType-x3.bin`](dist/XType-x3.bin), built from this fork with upstream pairing support, the About screen, and Nextcloud Notes backup.
 
 The rest of this README describes XType itself.
 
@@ -33,21 +32,14 @@ scrolls in half-pages, and notes back up to Google Drive or Nextcloud Notes
 over your phone's hotspot, or go to and from a computer's browser over Wi-Fi
 with no account at all.
 
-## Keychron V1 Ultra 8K pairing details
+## Prebuilt X3 image
 
-This fork includes a prebuilt **Xteink X3** image, [`dist/XType-x3.bin`](dist/XType-x3.bin), with fixes for pairing and typing on the **Keychron V1 Ultra 8K** over its stock Bluetooth LE HID mode.
+This fork includes a prebuilt **Xteink X3** image, [`dist/XType-x3.bin`](dist/XType-x3.bin), built from this fork's source with `pio run -e x3`. It contains upstream XType's BLE pairing support, as of upstream `v2026.12.21`, plus this fork's About screen and one-way Nextcloud Notes backup.
 
-- **Secure Connections passkey pairing:** displays a random 6-digit passkey and accepts it when typed on the keyboard followed by Enter (matching a `DISPLAY_ONLY` host with a `KEYBOARD_ONLY` keyboard).
-- **Just Works fallback:** if an attempt fails before any passkey action (for example, a page-turner remote that does not support MITM), the host retries with `mitm=false` so such remotes still pair.
-- **Robust security handling:** waits for security asynchronously with a bounded timeout instead of blocking indefinitely inside NimBLE; tolerates already-encrypted links and repeated initiation; handles stale bonds (`PINKEY_MISSING`) with NimBLE's delete-and-retry path; reports exact failures as `Pairing failed (<code>)`.
-- **Keychron report decoding:** parses Report Map keyboard array/bitmap layouts, carries modifiers across split NKRO reports, filters synthetic report IDs `0x10`/`0x11`/`0x12`, resolves the peer identity address, and truncates oversized Keychron GATT read answers to the 8-byte keyboard report prefix while preserving XType's 9-byte report cap.
-- **UI diagnostics:** the pairing and keyboard-switch screens show the failure reason when a connection attempt fails.
-- **Existing XType BLE behavior preserved:** report/answer/scan taps, liveness `requestInputReport()`, raw-button edge tracking, and the keyboard repeat guard are unchanged.
-
-The prebuilt image is for **Xteink X3 only** (ESP32-C3, 792×528) and was built with `pio run -e x3`. It was verified pairing and typing with a Keychron V1 Ultra 8K on an X3. SHA-256:
+The prebuilt image is for **Xteink X3 only** (ESP32-C3, 792×528) and reports **Settings → About → Firmware: `XType v2026.12.19-12-g0d071bd`**. The upstream BLE changes were tested with a Keychron V1 Ultra 8K on an X3; this image's About screen and Nextcloud Notes backup have not yet been tested on physical hardware. SHA-256:
 
 ```text
-b8fac8756f11731d3caf2a9f5f165033e8f8a43c4b24628c3cb2c6a4a78ea502
+71c35f9c9aaec369f901320b3b3b040126b66f1f6b08335e53d386f8e72666aa
 ```
 
 ## Status
@@ -121,7 +113,7 @@ bootloaders, and partition tables) with per-file instructions and SHA-256 checks
 
 ### Updating an X3 with this fork's prebuilt `.bin` via the official Web Flasher
 
-You can use the official Web Flasher with this repo's Keychron build as a **local XType firmware** override. The page still supplies the bootloader and partition table (and the official patched CrossPoint image when Dual Boot is selected).
+You can use the official Web Flasher with this repo's fork build as a **local XType firmware** override. The page still supplies the bootloader and partition table (and the official patched CrossPoint image when Dual Boot is selected).
 
 1. Download [`dist/XType-x3.bin` from this repo](https://raw.githubusercontent.com/dpabon/XType/main/dist/XType-x3.bin) and optionally verify its SHA-256 against the value above.
 2. Open **[https://xtype.aboutrussell.com/](https://xtype.aboutrussell.com/)** in desktop Chrome, Edge, Brave, or Opera.
